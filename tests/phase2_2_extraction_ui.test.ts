@@ -5,6 +5,7 @@ import {
   annotateExtractedRows,
   validateMeasurementRow,
 } from "../lib/validation/measurement";
+import { buildKiaExtractionUserPrompt, KIA_EXTRACTION_SYSTEM_PROMPT } from "../lib/ai/prompts";
 import { analyzeImageDataQuality } from "../lib/camera/image-utils";
 import type { ExtractedVisitRow } from "../lib/types";
 
@@ -138,6 +139,57 @@ describe("Fase 2.2 - Endpoint Ekstraksi, Simpan Verifikasi, Kamera & Input Manua
       expect(
         annotated[0]?.plausibility_warnings?.some((w) => w.includes("Berat badan"))
       ).toBe(true);
+    });
+
+    it("mendukung Tabel Pertumbuhan KIA 2024 tanpa auto-fill tanggal ukur, bebas kolom Lingkar Kepala, dan mendukung input Umur (Bulan)", () => {
+      expect(KIA_EXTRACTION_SYSTEM_PROMPT).toContain("Aktual");
+      expect(KIA_EXTRACTION_SYSTEM_PROMPT).toContain("Ideal");
+      expect(KIA_EXTRACTION_SYSTEM_PROMPT).toContain("JANGAN mengestimasi");
+
+      const prompt = buildKiaExtractionUserPrompt({
+        childSex: "M",
+        childAgeMonths: 24,
+      });
+      expect(prompt).toContain("LAKI-LAKI");
+      expect(prompt).toContain("biarkan null untuk tanggal ukur");
+
+      // Validasi menerima input eksplisit usia_bulan (0-59)
+      const explicitAgeCheck = validateMeasurementRow(
+        {
+          tgl_ukur: "2026-11-16",
+          usia_bulan: 6,
+          bb_kg: 7.9,
+          pb_tb_cm: 68.0,
+          cara_ukur: "berbaring",
+          lk_cm: null,
+          lila_cm: null,
+          imunisasi: null,
+          asi_eksklusif: null,
+        },
+        "2025-01-01",
+        "2026-11-16"
+      );
+      expect(explicitAgeCheck.valid).toBe(true);
+      expect(explicitAgeCheck.ageMonths).toBe(6);
+
+      // Pastikan form input manual & verifikasi bebas Lingkar Kepala, tidak auto-fill tanggal, dan punya Umur (Bulan)
+      const manualCode = fs.readFileSync(
+        path.join(ROOT, "components/measurement/ManualMeasurementForm.tsx"),
+        "utf-8"
+      );
+      const verifyCode = fs.readFileSync(
+        path.join(ROOT, "components/measurement/VerificationSideBySide.tsx"),
+        "utf-8"
+      );
+
+      expect(manualCode).not.toContain("Lingkar Kepala");
+      expect(manualCode).toContain('useState("")');
+      expect(manualCode).toContain("Umur (Bulan)");
+
+      expect(verifyCode).not.toContain("Lingkar Kepala");
+      expect(verifyCode).toContain("Umur (Bulan)");
+      expect(verifyCode).toContain("row.hasPbTb");
+      expect(verifyCode).toContain("row.hasLila");
     });
   });
 

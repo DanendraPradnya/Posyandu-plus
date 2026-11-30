@@ -187,7 +187,7 @@ export function CameraCaptureCrop({
     <Card variant="white" padding="md" className="space-y-4">
       <div className="space-y-1">
         <h2 className="text-base font-bold text-[#0F292E]">
-          Foto Tabel Buku KIA (Hal. 127 / 128)
+          Foto Tabel Buku KIA (Hal. 127 / 128 / 130)
         </h2>
         <p className="text-xs text-[#4A666C]">
           Arahkan kamera ke tabel pemantauan pertumbuhan. Potong (crop) bagian nama/NIK bila

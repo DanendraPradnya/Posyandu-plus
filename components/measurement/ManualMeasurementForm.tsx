@@ -14,6 +14,7 @@ export interface ManualMeasurementFormProps {
   previousMeasurements?: Measurement[];
   onSubmitManual: (row: {
     tgl_ukur: string;
+    usia_bulan: number | null;
     bb_kg: number;
     pb_tb_cm: number | null;
     cara_ukur: MeasurementMethod | null;
@@ -26,14 +27,6 @@ export interface ManualMeasurementFormProps {
   serverError?: string | null;
 }
 
-function getTodayIsoLocal(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
 export function ManualMeasurementForm({
   childBirthDate,
   childSex = "M",
@@ -42,11 +35,12 @@ export function ManualMeasurementForm({
   isSaving = false,
   serverError = null,
 }: ManualMeasurementFormProps) {
-  const [tglUkur, setTglUkur] = useState(getTodayIsoLocal);
+  // Tanggal ukur dibiarkan kosong secara default (tidak auto-fill) agar petugas mengisi sesuai Buku KIA
+  const [tglUkur, setTglUkur] = useState("");
+  const [usiaBulan, setUsiaBulan] = useState("");
   const [bbKg, setBbKg] = useState("");
   const [pbTbCm, setPbTbCm] = useState("");
   const [caraUkur, setCaraUkur] = useState<MeasurementMethod | "">("");
-  const [lkCm, setLkCm] = useState("");
   const [lilaCm, setLilaCm] = useState("");
   const [imunisasi, setImunisasi] = useState("");
   const [asiEksklusif, setAsiEksklusif] = useState<"" | "ya" | "tidak">("");
@@ -58,17 +52,18 @@ export function ManualMeasurementForm({
     e.preventDefault();
     setFormErrors([]);
 
+    const usiaNum = usiaBulan.trim() ? Number(usiaBulan) : null;
     const bbNum = bbKg.trim() ? Number(bbKg) : null;
     const pbNum = pbTbCm.trim() ? Number(pbTbCm) : null;
-    const lkNum = lkCm.trim() ? Number(lkCm) : null;
     const lilaNum = lilaCm.trim() ? Number(lilaCm) : null;
 
     const rowInput = {
       tgl_ukur: tglUkur,
+      usia_bulan: usiaNum,
       bb_kg: bbNum,
       pb_tb_cm: pbNum,
       cara_ukur: caraUkur || null,
-      lk_cm: lkNum,
+      lk_cm: null,
       lila_cm: lilaNum,
       imunisasi: imunisasi.trim() || null,
       asi_eksklusif:
@@ -96,10 +91,11 @@ export function ManualMeasurementForm({
 
     await onSubmitManual({
       tgl_ukur: tglUkur,
+      usia_bulan: usiaNum,
       bb_kg: bbNum,
       pb_tb_cm: pbNum,
       cara_ukur: caraUkur || null,
-      lk_cm: lkNum,
+      lk_cm: null,
       lila_cm: lilaNum,
       imunisasi: imunisasi.trim() || null,
       asi_eksklusif:
@@ -119,13 +115,29 @@ export function ManualMeasurementForm({
           </p>
         </div>
 
-        <Input
-          label="Tanggal Pengukuran *"
-          type="date"
-          value={tglUkur}
-          onChange={(e) => setTglUkur(e.target.value)}
-          required
-        />
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Input
+            label="Tanggal Pengukuran *"
+            type="date"
+            value={tglUkur}
+            onChange={(e) => setTglUkur(e.target.value)}
+            helperText="Isi sesuai tanggal penimbangan pada Buku KIA"
+            required
+          />
+
+          <Input
+            label="Umur (Bulan)"
+            type="number"
+            min={0}
+            max={59}
+            step={1}
+            inputMode="numeric"
+            placeholder="Contoh: 12"
+            value={usiaBulan}
+            onChange={(e) => setUsiaBulan(e.target.value)}
+            helperText="Opsional (0 - 59 bln); kosongkan untuk hitung otomatis dari tanggal lahir"
+          />
+        </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Input
@@ -152,31 +164,21 @@ export function ManualMeasurementForm({
           />
         </div>
 
-        <div className="space-y-1.5 min-w-0">
-          <label className="block text-sm font-medium text-[#0F292E]">
-            Cara Ukur Panjang / Tinggi
-          </label>
-          <select
-            value={caraUkur}
-            onChange={(e) => setCaraUkur(e.target.value as MeasurementMethod | "")}
-            className="w-full min-w-0 max-w-full min-h-[48px] truncate text-ellipsis rounded-xl border border-[#C5E4E8] bg-white pl-3.5 pr-8 py-2.5 text-base sm:text-sm text-[#0F292E]"
-          >
-            <option value="">Otomatis sesuai usia (&lt; 24 bln berbaring, &gt;= 24 bln berdiri)</option>
-            <option value="berbaring">Berbaring (PB)</option>
-            <option value="berdiri">Berdiri (TB)</option>
-          </select>
-        </div>
-
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
-          <Input
-            label="Lingkar Kepala (cm)"
-            type="number"
-            step="0.1"
-            inputMode="decimal"
-            placeholder="Contoh: 44.5"
-            value={lkCm}
-            onChange={(e) => setLkCm(e.target.value)}
-          />
+          <div className="space-y-1.5 min-w-0">
+            <label className="block text-sm font-medium text-[#0F292E]">
+              Cara Ukur Panjang / Tinggi
+            </label>
+            <select
+              value={caraUkur}
+              onChange={(e) => setCaraUkur(e.target.value as MeasurementMethod | "")}
+              className="w-full min-w-0 max-w-full min-h-[48px] truncate text-ellipsis rounded-xl border border-[#C5E4E8] bg-white pl-3.5 pr-8 py-2.5 text-base sm:text-sm text-[#0F292E]"
+            >
+              <option value="">Otomatis sesuai usia (&lt; 24 bln berbaring, &gt;= 24 bln berdiri)</option>
+              <option value="berbaring">Berbaring (PB)</option>
+              <option value="berdiri">Berdiri (TB)</option>
+            </select>
+          </div>
 
           <Input
             label="Lingkar Lengan Atas / LiLA (cm)"
@@ -252,4 +254,3 @@ export function ManualMeasurementForm({
     </Card>
   );
 }
-

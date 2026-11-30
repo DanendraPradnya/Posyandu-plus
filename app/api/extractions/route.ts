@@ -5,7 +5,7 @@ import { extractKiaFromImage } from "@/lib/ai/extract-kia";
 import { annotateExtractedRows } from "@/lib/validation/measurement";
 import { calculateAgeInMonths } from "@/lib/zscore/age";
 import { logger } from "@/lib/logger";
-import type { ExtractionJob, KiaExtractionOutput } from "@/lib/types";
+import type { ExtractionJob, KiaExtractionOutput, Sex } from "@/lib/types";
 
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MB sesuai batas bucket kia-photos
 const ALLOWED_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -70,7 +70,7 @@ export async function POST(req: NextRequest) {
     // 1. Verifikasi akses balita melalui RLS pengguna saat ini (Kader hanya posyandu tugasnya)
     const { data: child, error: childErr } = await supabase
       .from("children")
-      .select("id, tgl_lahir, posyandu_id")
+      .select("id, tgl_lahir, jenis_kelamin, posyandu_id")
       .eq("id", childId)
       .maybeSingle();
 
@@ -219,6 +219,7 @@ export async function POST(req: NextRequest) {
         promptOptions: {
           hintPageType: validHint,
           childAgeMonths,
+          childSex: child.jenis_kelamin as Sex,
         },
         referenceDate: todayIso,
       },
@@ -260,8 +261,14 @@ export async function POST(req: NextRequest) {
       (existingMeasurements ?? []).map((m) => m.tgl_ukur as string)
     );
 
+    // Jangan auto-fill tanggal ukur bila tidak tertulis pada foto KIA, dan kosongkan lk_cm
+    const normalizedRows = extractionResult.data.baris_kunjungan.map((row) => ({
+      ...row,
+      lk_cm: { value: null, confidence: 1 },
+    }));
+
     const annotatedRows = annotateExtractedRows(
-      extractionResult.data.baris_kunjungan,
+      normalizedRows,
       existingDatesSet,
       child.tgl_lahir,
       todayIso

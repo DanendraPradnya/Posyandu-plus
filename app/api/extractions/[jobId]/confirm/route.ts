@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getCurrentUser } from "@/lib/auth";
 import { createAdminClient, createClient } from "@/lib/supabase/server";
+import { syncChildClinicalPipeline } from "@/lib/clinical/recompute-profile";
 import {
   ExtractionServiceError,
   confirmExtractionAndSaveMeasurements,
@@ -80,11 +81,29 @@ export async function POST(
       { repo }
     );
 
+    const firstChildId = result.measurements[0]?.child_id;
+    let pipelineSummary: Awaited<ReturnType<typeof syncChildClinicalPipeline>> | null =
+      null;
+    if (firstChildId) {
+      pipelineSummary = await syncChildClinicalPipeline({
+        adminClient: adminSupabase,
+        childId: firstChildId,
+        affectedMeasurementIds: result.measurements.map((m) => m.id),
+        generateEducation: true,
+        forceRegenerateEducation: true,
+        userId: session.profile.id,
+      });
+    }
+
     return NextResponse.json(
       {
         success: true,
         measurements: result.measurements,
         correctedFieldsByRow: result.correctedFieldsByRow,
+        zscores: pipelineSummary?.zscores ?? [],
+        healthProfile: pipelineSummary?.latestHealthProfile ?? null,
+        alerts: pipelineSummary?.alerts ?? [],
+        education: pipelineSummary?.education ?? null,
       },
       { status: 201 }
     );

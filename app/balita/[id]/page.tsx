@@ -6,6 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { calculateAgeInMonths } from "@/lib/zscore/age";
 import { getChildMeasurementStatus } from "@/lib/measurement-status";
+import { selectLatestHealthProfile } from "@/lib/clinical/profile-insights";
 import type {
   Child,
   HealthProfile,
@@ -21,6 +22,7 @@ import {
   ErrorBox,
   SkeletonCard,
   StatusBadge,
+  Toast,
 } from "@/components/ui";
 import { HealthProfileCard } from "@/components/health/HealthProfileCard";
 import { KmsChart } from "@/components/kms/KmsChart";
@@ -43,11 +45,17 @@ export default function DetailBalitaPage() {
   const [posyandu, setPosyandu] = useState<Posyandu | null>(null);
   const [measurements, setMeasurements] = useState<Measurement[]>([]);
   const [healthProfile, setHealthProfile] = useState<HealthProfile | null>(null);
+  const [healthProfiles, setHealthProfiles] = useState<HealthProfile[]>([]);
   const [zscoresByMeasurement, setZscoresByMeasurement] = useState<
     Record<string, ZScoreResult[]>
   >({});
   const [isLoading, setIsLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isUpdatingProfile, setIsUpdatingProfile] = useState(false);
+  const [profileFeedback, setProfileFeedback] = useState<{
+    tone: "success" | "error" | "info";
+    message: string;
+  } | null>(null);
 
   const loadChildDetail = useCallback(async () => {
     setIsLoading(true);
@@ -150,15 +158,18 @@ export default function DetailBalitaPage() {
         setZscoresByMeasurement({});
       }
 
-      const { data: hpRow } = await supabase
+      const { data: hpRows } = await supabase
         .from("health_profiles")
         .select("*")
-        .eq("child_id", childId)
-        .order("dihitung_pada", { ascending: false })
-        .limit(1)
-        .maybeSingle();
+        .eq("child_id", childId);
 
-      setHealthProfile((hpRow ?? null) as HealthProfile | null);
+      const loadedProfiles = (hpRows ?? []) as HealthProfile[];
+      setHealthProfiles(loadedProfiles);
+      const { profile: latestHp } = selectLatestHealthProfile(
+        loadedProfiles,
+        loadedMeasurements
+      );
+      setHealthProfile(latestHp);
     } catch (err: unknown) {
       setErrorMsg(
         err instanceof Error
@@ -173,6 +184,50 @@ export default function DetailBalitaPage() {
   useEffect(() => {
     void loadChildDetail();
   }, [loadChildDetail]);
+
+  async function handleUpdateHealthProfile() {
+    setIsUpdatingProfile(true);
+    setProfileFeedback(null);
+    try {
+      const res = await fetch("/api/health-profiles/update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          child_id: childId,
+          include_education: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(
+          data.error ?? "Gagal memperbarui profil kesehatan keseluruhan."
+        );
+      }
+
+      if (data.healthProfile) {
+        setHealthProfile(data.healthProfile as HealthProfile);
+      }
+
+      const usedAi = Boolean(data.profileInsight?.is_ai_generated);
+      setProfileFeedback({
+        tone: "success",
+        message: usedAi
+          ? "Profil kesehatan keseluruhan, Insight AI, dan rekomendasi berhasil diperbarui."
+          : "Profil kesehatan keseluruhan dan analisis standar KIA berhasil diperbarui.",
+      });
+      await loadChildDetail();
+    } catch (err: unknown) {
+      setProfileFeedback({
+        tone: "error",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Terjadi kesalahan saat memperbarui profil kesehatan.",
+      });
+    } finally {
+      setIsUpdatingProfile(false);
+    }
+  }
 
   const todayIso = getTodayIso();
   const ageMonths =
@@ -254,7 +309,25 @@ export default function DetailBalitaPage() {
             </dl>
           </Card>
 
-          <HealthProfileCard profile={healthProfile} />
+          {profileFeedback && (
+            <Toast
+              tone={profileFeedback.tone}
+              message={profileFeedback.message}
+            />
+          )}
+
+          <HealthProfileCard
+            profile={healthProfile}
+            sex={child.jenis_kelamin}
+            measurements={measurements}
+            profileHistory={healthProfiles}
+            onUpdateProfile={
+              userRole !== "orang_tua" && measurements.length > 0
+                ? handleUpdateHealthProfile
+                : undefined
+            }
+            isUpdatingProfile={isUpdatingProfile}
+          />
 
           <KmsChart
             sex={child.jenis_kelamin}

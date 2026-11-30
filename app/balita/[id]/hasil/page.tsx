@@ -5,13 +5,23 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { calculateAgeInMonths, getTodayIsoLocal } from "@/lib/zscore/age";
-import { BrandLogo, Card, ErrorBox, SkeletonCard, StatusBadge } from "@/components/ui";
+import { selectLatestHealthProfile } from "@/lib/clinical/profile-insights";
+import {
+  BrandLogo,
+  Button,
+  Card,
+  ErrorBox,
+  SkeletonCard,
+  StatusBadge,
+  Toast,
+} from "@/components/ui";
 import { HealthProfileCard } from "@/components/health/HealthProfileCard";
 import { KmsChart } from "@/components/kms/KmsChart";
 import { ShareLinkManager } from "@/components/share/ShareLinkManager";
 import type {
   Child,
   EducationRecord,
+  EducationReviewStatus,
   HealthProfile,
   Measurement,
   UserRole,
@@ -29,9 +39,23 @@ export default function HalamanHasilAnakPage() {
   const [userRole, setUserRole] = useState<UserRole | null>(null);
   const [measurements, setMeasurements] = useState<Measurement[]>([]);
   const [healthProfile, setHealthProfile] = useState<HealthProfile | null>(null);
+  const [healthProfiles, setHealthProfiles] = useState<HealthProfile[]>([]);
   const [education, setEducation] = useState<EducationRecord | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // State aksi rekomendasi & moderasi Bidan
+  const [isUpdatingProfile, setIsUpdatingProfile] = useState(false);
+  const [isGeneratingEdu, setIsGeneratingEdu] = useState(false);
+  const [eduFeedback, setEduFeedback] = useState<{
+    tone: "success" | "error" | "info";
+    message: string;
+  } | null>(null);
+
+  const [showReviewForm, setShowReviewForm] = useState(false);
+  const [reviewStatus, setReviewStatus] = useState<EducationReviewStatus>("aktif");
+  const [reviewReason, setReviewReason] = useState("");
+  const [isSubmittingReview, setIsSubmittingReview] = useState(false);
 
   const loadResultData = useCallback(async () => {
     setIsLoading(true);
@@ -69,8 +93,9 @@ export default function HalamanHasilAnakPage() {
         return;
       }
 
-      if (userRow?.peran) {
-        setUserRole(userRow.peran as UserRole);
+      const resolvedRole = (userRow?.peran as UserRole | undefined) ?? null;
+      if (resolvedRole) {
+        setUserRole(resolvedRole);
       }
 
       const { data: childData, error: childErr } = await supabase
@@ -87,7 +112,18 @@ export default function HalamanHasilAnakPage() {
 
       setChild(childData as Child);
 
-      const [{ data: mRows }, { data: hpRow }, { data: eduRow }] = await Promise.all([
+      const eduQuery = supabase
+        .from("education")
+        .select("*")
+        .eq("child_id", childId)
+        .order("created_at", { ascending: false })
+        .limit(1);
+
+      if (resolvedRole !== "bidan") {
+        eduQuery.eq("status_review", "aktif");
+      }
+
+      const [{ data: mRows }, { data: hpRows }, { data: eduRow }] = await Promise.all([
         supabase
           .from("measurements")
           .select("*")
@@ -96,23 +132,25 @@ export default function HalamanHasilAnakPage() {
         supabase
           .from("health_profiles")
           .select("*")
-          .eq("child_id", childId)
-          .order("dihitung_pada", { ascending: false })
-          .limit(1)
-          .maybeSingle(),
-        supabase
-          .from("education")
-          .select("*")
-          .eq("child_id", childId)
-          .eq("status_review", "aktif")
-          .order("created_at", { ascending: false })
-          .limit(1)
-          .maybeSingle(),
+          .eq("child_id", childId),
+        eduQuery.maybeSingle(),
       ]);
 
-      setMeasurements((mRows ?? []) as Measurement[]);
-      setHealthProfile((hpRow ?? null) as HealthProfile | null);
-      setEducation((eduRow ?? null) as EducationRecord | null);
+      const loadedMeasurements = (mRows ?? []) as Measurement[];
+      const loadedProfiles = (hpRows ?? []) as HealthProfile[];
+      const { profile: latestHp } = selectLatestHealthProfile(
+        loadedProfiles,
+        loadedMeasurements
+      );
+
+      setMeasurements(loadedMeasurements);
+      setHealthProfiles(loadedProfiles);
+      setHealthProfile(latestHp);
+      const loadedEdu = (eduRow ?? null) as EducationRecord | null;
+      setEducation(loadedEdu);
+      if (loadedEdu) {
+        setReviewStatus(loadedEdu.status_review);
+      }
     } catch (err: unknown) {
       setErrorMsg(
         err instanceof Error ? err.message : "Gagal memuat halaman hasil anak."
@@ -126,11 +164,154 @@ export default function HalamanHasilAnakPage() {
     void loadResultData();
   }, [loadResultData]);
 
+  async function handleUpdateHealthProfile() {
+    setIsUpdatingProfile(true);
+    setEduFeedback(null);
+    try {
+      const res = await fetch("/api/health-profiles/update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          child_id: childId,
+          include_education: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(
+          data.error ?? "Gagal memperbarui profil kesehatan keseluruhan."
+        );
+      }
+
+      if (data.healthProfile) {
+        setHealthProfile(data.healthProfile as HealthProfile);
+      }
+      if (data.education) {
+        const nextEdu = data.education as EducationRecord;
+        setEducation(nextEdu);
+        setReviewStatus(nextEdu.status_review);
+      }
+
+      const usedAi = Boolean(data.profileInsight?.is_ai_generated);
+      setEduFeedback({
+        tone: "success",
+        message: usedAi
+          ? "Profil kesehatan keseluruhan, Insight AI, dan rekomendasi gizi berhasil diperbarui."
+          : "Profil kesehatan keseluruhan dan panduan standar KIA berhasil diperbarui.",
+      });
+      await loadResultData();
+    } catch (err: unknown) {
+      setEduFeedback({
+        tone: "error",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Terjadi kesalahan saat memperbarui profil kesehatan.",
+      });
+    } finally {
+      setIsUpdatingProfile(false);
+    }
+  }
+
+  async function handleGenerateRecommendation() {
+    setIsGeneratingEdu(true);
+    setEduFeedback(null);
+    try {
+      const res = await fetch("/api/education/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          child_id: childId,
+          force: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error ?? "Gagal membangkitkan rekomendasi edukasi.");
+      }
+
+      if (data.healthProfile) {
+        setHealthProfile(data.healthProfile as HealthProfile);
+      }
+      if (data.education) {
+        const nextEdu = data.education as EducationRecord;
+        setEducation(nextEdu);
+        setReviewStatus(nextEdu.status_review);
+        setEduFeedback({
+          tone: "success",
+          message: nextEdu.is_fallback_statis
+            ? "Profil kesehatan disinkronkan dan Panduan Standar Buku KIA berhasil dibuat."
+            : "Profil kesehatan disinkronkan dan Rekomendasi AI personal berhasil diperbarui.",
+        });
+      }
+      await loadResultData();
+    } catch (err: unknown) {
+      setEduFeedback({
+        tone: "error",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Terjadi kesalahan saat membangkitkan rekomendasi.",
+      });
+    } finally {
+      setIsGeneratingEdu(false);
+    }
+  }
+
+  async function handleSubmitEducationReview(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!education) return;
+    if (reviewReason.trim().length < 3) {
+      setEduFeedback({
+        tone: "error",
+        message: "Alasan tinjauan minimal 3 karakter wajib diisi untuk catatan audit.",
+      });
+      return;
+    }
+
+    setIsSubmittingReview(true);
+    setEduFeedback(null);
+    try {
+      const res = await fetch(`/api/education/${education.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          status_review: reviewStatus,
+          alasan: reviewReason.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error ?? "Gagal menyimpan status tinjauan Bidan.");
+      }
+
+      setEducation(data.education as EducationRecord);
+      setReviewReason("");
+      setShowReviewForm(false);
+      setEduFeedback({
+        tone: "success",
+        message: `Status rekomendasi diperbarui menjadi '${reviewStatus}' dan tercatat di audit log.`,
+      });
+    } catch (err: unknown) {
+      setEduFeedback({
+        tone: "error",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Gagal memperbarui status tinjauan rekomendasi.",
+      });
+    } finally {
+      setIsSubmittingReview(false);
+    }
+  }
+
   const todayIso = getTodayIsoLocal();
   const ageMonths =
     child !== null ? Math.max(0, calculateAgeInMonths(child.tgl_lahir, todayIso)) : 0;
 
   const isParent = userRole === "orang_tua";
+  const isBidan = userRole === "bidan";
+  const isStaff = userRole === "kader" || userRole === "bidan";
   const educationTips = Array.isArray(education?.tips) ? education.tips : [];
 
   return (
@@ -174,7 +355,22 @@ export default function HalamanHasilAnakPage() {
             </p>
           </header>
 
-          <HealthProfileCard profile={healthProfile} />
+          {eduFeedback && (
+            <Toast tone={eduFeedback.tone} message={eduFeedback.message} />
+          )}
+
+          <HealthProfileCard
+            profile={healthProfile}
+            sex={child.jenis_kelamin}
+            measurements={measurements}
+            profileHistory={healthProfiles}
+            onUpdateProfile={
+              isStaff && measurements.length > 0
+                ? handleUpdateHealthProfile
+                : undefined
+            }
+            isUpdatingProfile={isUpdatingProfile}
+          />
 
           <KmsChart
             sex={child.jenis_kelamin}
@@ -182,17 +378,37 @@ export default function HalamanHasilAnakPage() {
             measurements={measurements}
           />
 
-          {/* Kartu Rekomendasi Edukasi AI (FR9) */}
+          {/* Kartu Rekomendasi Edukasi Gizi & Perawatan (FR9) */}
           <Card variant="white" padding="md" className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-bold text-[#0F292E]">
-                Rekomendasi Gizi &amp; Perawatan AI
-              </h2>
-              {education && (
-                <span className="rounded-full bg-[#EDF8FA] border border-[#C5E4E8] px-2.5 py-0.5 text-[11px] font-semibold text-[#00857C]">
-                  {education.is_fallback_statis ? "Panduan Standar" : "Hasil AI"}
-                </span>
-              )}
+              <div className="space-y-0.5">
+                <h2 className="text-sm font-bold text-[#0F292E]">
+                  Rekomendasi Gizi &amp; Perawatan AI
+                </h2>
+                <p className="text-[11px] text-[#4A666C]">
+                  3 langkah praktis sesuai usia dan profil pertumbuhan balita (acuan Buku KIA Kemenkes RI).
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {education && (
+                  <span className="rounded-full bg-[#EDF8FA] border border-[#C5E4E8] px-2.5 py-0.5 text-[11px] font-semibold text-[#00857C]">
+                    {education.is_fallback_statis ? "Panduan Standar KIA" : "Hasil AI"}
+                  </span>
+                )}
+                {isBidan && education && (
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                      education.status_review === "aktif"
+                        ? "bg-emerald-100 text-emerald-800"
+                        : education.status_review === "ditinjau"
+                          ? "bg-amber-100 text-amber-900"
+                          : "bg-red-100 text-red-800"
+                    }`}
+                  >
+                    Status: {education.status_review}
+                  </span>
+                )}
+              </div>
             </div>
 
             {education?.anjuran_kritis_tetap && (
@@ -220,8 +436,99 @@ export default function HalamanHasilAnakPage() {
               </ol>
             ) : (
               <div className="rounded-xl border border-dashed border-[#C5E4E8] bg-[#F7FBFC] p-4 text-xs text-[#4A666C]">
-                Rekomendasi edukasi personal AI belum tersedia untuk kunjungan terbaru. Setelah pengukuran baru diproses, 3 saran gizi harian akan tampil otomatis di sini.
+                {measurements.length === 0
+                  ? "Catat minimal satu pengukuran terlebih dahulu untuk membangkitkan rekomendasi gizi harian."
+                  : "Rekomendasi edukasi belum tersedia untuk kunjungan terbaru. Petugas dapat menekan tombol di bawah untuk membangkitkannya sekarang."}
               </div>
+            )}
+
+            {/* Kontrol Kader & Bidan untuk Bangkitkan / Perbarui Rekomendasi */}
+            {isStaff && measurements.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant={education ? "secondary" : "primary"}
+                  size="sm"
+                  onClick={handleGenerateRecommendation}
+                  disabled={isGeneratingEdu}
+                >
+                  {isGeneratingEdu
+                    ? "Memproses Rekomendasi..."
+                    : education
+                      ? "Perbarui Rekomendasi & Sinkronkan Profil"
+                      : "Bangkitkan Rekomendasi Sekarang"}
+                </Button>
+
+                {isBidan && education && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setShowReviewForm((prev) => !prev)}
+                  >
+                    {showReviewForm ? "Tutup Tinjauan Bidan" : "Tinjau / Moderasi (Bidan)"}
+                  </Button>
+                )}
+              </div>
+            )}
+
+            {/* Panel Moderasi Bidan (Audit Wajib) */}
+            {isBidan && education && showReviewForm && (
+              <form
+                onSubmit={handleSubmitEducationReview}
+                className="rounded-xl border border-[#C5E4E8] bg-[#F7FBFC] p-3.5 space-y-3"
+              >
+                <p className="text-xs font-bold text-[#0F292E]">
+                  Moderasi Rekomendasi oleh Bidan (Tercatat di Audit Log)
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="edu-review-status"
+                      className="block text-[11px] font-semibold text-[#4A666C]"
+                    >
+                      Status Tampil untuk Orang Tua
+                    </label>
+                    <select
+                      id="edu-review-status"
+                      value={reviewStatus}
+                      onChange={(e) =>
+                        setReviewStatus(e.target.value as EducationReviewStatus)
+                      }
+                      className="min-h-[48px] w-full rounded-xl border border-[#C5E4E8] bg-white px-3 text-base sm:text-xs font-medium text-[#0F292E]"
+                    >
+                      <option value="aktif">Aktif (Tampil ke Orang Tua &amp; Publik)</option>
+                      <option value="ditinjau">Ditinjau (Disembunyikan Sementara)</option>
+                      <option value="dinonaktifkan">Dinonaktifkan</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="edu-review-reason"
+                      className="block text-[11px] font-semibold text-[#4A666C]"
+                    >
+                      Alasan Audit (Wajib)
+                    </label>
+                    <input
+                      id="edu-review-reason"
+                      type="text"
+                      value={reviewReason}
+                      onChange={(e) => setReviewReason(e.target.value)}
+                      placeholder="Mis. Sesuai hasil konseling laktasi Bidan"
+                      required
+                      className="min-h-[48px] w-full rounded-xl border border-[#C5E4E8] bg-white px-3 text-base sm:text-xs text-[#0F292E]"
+                    />
+                  </div>
+                </div>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  disabled={isSubmittingReview}
+                >
+                  {isSubmittingReview ? "Menyimpan..." : "Simpan Tinjauan Bidan"}
+                </Button>
+              </form>
             )}
 
             <p className="rounded-xl bg-[#EDF8FA] px-3 py-2 text-[11px] font-medium text-[#4A666C]">

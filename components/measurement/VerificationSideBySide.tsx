@@ -11,19 +11,24 @@ export interface EditableVerifiedRow {
   is_duplicate: boolean;
   plausibility_warnings: string[];
   tgl_ukur: string;
+  usia_bulan: string;
   bb_kg: string;
   pb_tb_cm: string;
   cara_ukur: MeasurementMethod | "";
-  lk_cm: string;
   lila_cm: string;
   imunisasi: string;
   asi_eksklusif: "" | "ya" | "tidak";
+  /** Penanda kolom mana saja yang benar-benar memiliki data pada foto Buku KIA */
+  hasPbTb: boolean;
+  hasCaraUkur: boolean;
+  hasLila: boolean;
+  hasImunisasi: boolean;
+  hasAsi: boolean;
   confidences: {
     tgl_ukur: number;
     bb_kg: number;
     pb_tb_cm: number;
     cara_ukur: number;
-    lk_cm: number;
     lila_cm: number;
   };
 }
@@ -36,6 +41,7 @@ export interface VerificationSideBySideProps {
     selectedRows: Array<{
       baris_index: number;
       tgl_ukur: string;
+      usia_bulan: number | null;
       bb_kg: number;
       pb_tb_cm: number | null;
       cara_ukur: MeasurementMethod | null;
@@ -51,34 +57,70 @@ export interface VerificationSideBySideProps {
   saveError?: string | null;
 }
 
+function hasBlockingDateWarning(warnings: string[] | undefined): boolean {
+  if (!warnings || warnings.length === 0) return false;
+  return warnings.some(
+    (w) =>
+      w.includes("masa depan") ||
+      w.includes("lebih awal dari tanggal lahir")
+  );
+}
+
 function toEditableRows(rows: ExtractedVisitRow[]): EditableVerifiedRow[] {
-  return rows.map((row) => ({
-    baris_index: row.baris_index,
-    selected: !row.is_duplicate,
-    is_duplicate: Boolean(row.is_duplicate),
-    plausibility_warnings: row.plausibility_warnings ?? [],
-    tgl_ukur: row.tgl_ukur.value ?? "",
-    bb_kg: row.bb_kg.value !== null ? String(row.bb_kg.value) : "",
-    pb_tb_cm: row.pb_tb_cm.value !== null ? String(row.pb_tb_cm.value) : "",
-    cara_ukur: row.cara_ukur.value ?? "",
-    lk_cm: row.lk_cm.value !== null ? String(row.lk_cm.value) : "",
-    lila_cm: row.lila_cm.value !== null ? String(row.lila_cm.value) : "",
-    imunisasi: row.imunisasi.value ?? "",
-    asi_eksklusif:
-      row.asi_eksklusif.value === true
-        ? "ya"
-        : row.asi_eksklusif.value === false
-          ? "tidak"
+  return rows.map((row) => {
+    // Saring peringatan format tanggal kosong bila memang tabel KIA tidak punya kolom tanggal
+    const rawWarnings = row.plausibility_warnings ?? [];
+    const warnings = row.tgl_ukur.value
+      ? rawWarnings
+      : rawWarnings.filter((w) => !w.includes("wajib berformat YYYY-MM-DD"));
+
+    const hasBlockingError =
+      Boolean(row.is_duplicate) ||
+      !row.tgl_ukur.value ||
+      row.bb_kg.value === null ||
+      hasBlockingDateWarning(warnings);
+
+    const hasPbTb = row.pb_tb_cm.value !== null;
+    const hasCaraUkur = row.cara_ukur.value !== null || hasPbTb;
+    const hasLila = row.lila_cm.value !== null;
+    const hasImunisasi = Boolean(row.imunisasi.value && row.imunisasi.value.trim());
+    const hasAsi = row.asi_eksklusif.value !== null;
+
+    return {
+      baris_index: row.baris_index,
+      selected: !hasBlockingError,
+      is_duplicate: Boolean(row.is_duplicate),
+      plausibility_warnings: warnings,
+      tgl_ukur: row.tgl_ukur.value ?? "",
+      usia_bulan:
+        Number.isInteger(row.baris_index) && row.baris_index >= 0 && row.baris_index <= 59
+          ? String(row.baris_index)
           : "",
-    confidences: {
-      tgl_ukur: row.tgl_ukur.confidence,
-      bb_kg: row.bb_kg.confidence,
-      pb_tb_cm: row.pb_tb_cm.confidence,
-      cara_ukur: row.cara_ukur.confidence,
-      lk_cm: row.lk_cm.confidence,
-      lila_cm: row.lila_cm.confidence,
-    },
-  }));
+      bb_kg: row.bb_kg.value !== null ? String(row.bb_kg.value) : "",
+      pb_tb_cm: row.pb_tb_cm.value !== null ? String(row.pb_tb_cm.value) : "",
+      cara_ukur: row.cara_ukur.value ?? "",
+      lila_cm: row.lila_cm.value !== null ? String(row.lila_cm.value) : "",
+      imunisasi: row.imunisasi.value ?? "",
+      asi_eksklusif:
+        row.asi_eksklusif.value === true
+          ? "ya"
+          : row.asi_eksklusif.value === false
+            ? "tidak"
+            : "",
+      hasPbTb,
+      hasCaraUkur,
+      hasLila,
+      hasImunisasi,
+      hasAsi,
+      confidences: {
+        tgl_ukur: row.tgl_ukur.confidence,
+        bb_kg: row.bb_kg.confidence,
+        pb_tb_cm: row.pb_tb_cm.confidence,
+        cara_ukur: row.cara_ukur.confidence,
+        lila_cm: row.lila_cm.confidence,
+      },
+    };
+  });
 }
 
 function isLowConf(score: number, hasValue: boolean): boolean {
@@ -119,14 +161,14 @@ export function VerificationSideBySide({
 
     const chosen = editableRows.filter((r) => r.selected);
     if (chosen.length === 0) {
-      setLocalError("Pilih minimal satu baris pengukuran untuk disimpan.");
+      setLocalError("Pilih minimal satu baris pengukuran (dan isi Tanggal Ukur) untuk disimpan.");
       return;
     }
 
     const parsed = [];
     for (const r of chosen) {
       if (!r.tgl_ukur.trim()) {
-        setLocalError(`Baris #${r.baris_index}: Tanggal ukur wajib diisi.`);
+        setLocalError(`Baris #${r.baris_index}: Tanggal ukur wajib diisi sebelum menyimpan.`);
         return;
       }
       const bb = Number(r.bb_kg);
@@ -135,34 +177,52 @@ export function VerificationSideBySide({
         return;
       }
 
+      const usiaBulanVal = r.usia_bulan.trim() ? Number(r.usia_bulan) : null;
+      if (
+        usiaBulanVal !== null &&
+        (!Number.isInteger(usiaBulanVal) || usiaBulanVal < 0 || usiaBulanVal > 59)
+      ) {
+        setLocalError(
+          `Baris #${r.baris_index}: Umur (bulan) harus berupa bilangan bulat 0 - 59.`
+        );
+        return;
+      }
+
       parsed.push({
         baris_index: r.baris_index,
         tgl_ukur: r.tgl_ukur.trim(),
+        usia_bulan: usiaBulanVal,
         bb_kg: bb,
-        pb_tb_cm: r.pb_tb_cm.trim() ? Number(r.pb_tb_cm) : null,
-        cara_ukur: r.cara_ukur ? r.cara_ukur : null,
-        lk_cm: r.lk_cm.trim() ? Number(r.lk_cm) : null,
-        lila_cm: r.lila_cm.trim() ? Number(r.lila_cm) : null,
-        imunisasi: r.imunisasi.trim() || null,
-        asi_eksklusif:
-          r.asi_eksklusif === "ya"
+        pb_tb_cm: r.hasPbTb && r.pb_tb_cm.trim() ? Number(r.pb_tb_cm) : null,
+        cara_ukur: r.hasCaraUkur && r.cara_ukur ? r.cara_ukur : null,
+        lk_cm: null,
+        lila_cm: r.hasLila && r.lila_cm.trim() ? Number(r.lila_cm) : null,
+        imunisasi: r.hasImunisasi && r.imunisasi.trim() ? r.imunisasi.trim() : null,
+        asi_eksklusif: r.hasAsi
+          ? r.asi_eksklusif === "ya"
             ? true
             : r.asi_eksklusif === "tidak"
               ? false
-              : null,
+              : null
+          : null,
       });
     }
 
     await onConfirmSave(parsed);
   };
 
+  const hasAnyMissingDate = editableRows.some((r) => !r.tgl_ukur.trim());
+
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
       <div className="rounded-2xl border border-[#C5E4E8] bg-[#EDF8FA] p-3.5 text-xs text-[#0F292E] space-y-1">
         <p className="font-bold">Verifikasi Kader Wajib (Human-in-the-Loop)</p>
         <p className="text-[#4A666C]">
-          Cocokkan angka hasil ekstraksi AI dengan foto asli Buku KIA. Kolom berwarna kuning
-          menandakan keyakinan AI rendah dan perlu dicek ulang.
+          Cocokkan angka hasil ekstraksi AI dengan foto asli Buku KIA. Hanya kolom yang memiliki
+          data pada foto yang ditampilkan.{" "}
+          {hasAnyMissingDate
+            ? "Isi Tanggal Ukur pada baris yang ingin disimpan (tanggal tidak diisi otomatis)."
+            : "Kolom berwarna kuning menandakan keyakinan AI rendah dan perlu dicek ulang."}
         </p>
       </div>
 
@@ -221,6 +281,47 @@ export function VerificationSideBySide({
 
         {/* Panel Kanan / Bawah: Daftar Baris Kunjungan */}
         <div className="space-y-3">
+          {editableRows.length > 1 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#DCEEEF] bg-white px-3.5 py-2.5 text-xs">
+              <span className="font-semibold text-[#0F292E] tabular-nums">
+                Terpilih:{" "}
+                <strong>{editableRows.filter((r) => r.selected).length}</strong> /{" "}
+                {editableRows.length} baris
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditableRows((prev) =>
+                      prev.map((item) => ({
+                        ...item,
+                        selected:
+                          !item.is_duplicate &&
+                          Boolean(item.tgl_ukur.trim()) &&
+                          Boolean(item.bb_kg.trim()) &&
+                          !hasBlockingDateWarning(item.plausibility_warnings),
+                      }))
+                    )
+                  }
+                  className="inline-flex min-h-[36px] items-center rounded-full border border-[#00B9AD] bg-[#EDF8FA] px-3 font-semibold text-[#00857C] hover:bg-[#DCEEEF]"
+                >
+                  Pilih Semua Valid
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditableRows((prev) =>
+                      prev.map((item) => ({ ...item, selected: false }))
+                    )
+                  }
+                  className="inline-flex min-h-[36px] items-center rounded-full border border-[#C5E4E8] bg-white px-3 font-semibold text-[#4A666C] hover:bg-[#F7FBFC]"
+                >
+                  Batal Pilih Semua
+                </button>
+              </div>
+            </div>
+          )}
+
           {editableRows.length === 0 ? (
             <Card variant="white" padding="md" className="space-y-3 text-center">
               <p className="text-sm font-semibold text-[#0F292E]">
@@ -241,11 +342,6 @@ export function VerificationSideBySide({
                 row.pb_tb_cm,
                 PLAUSIBILITY_LIMITS.PB_TB_CM_MIN,
                 PLAUSIBILITY_LIMITS.PB_TB_CM_MAX
-              );
-              const lkOut = isOutOfRange(
-                row.lk_cm,
-                PLAUSIBILITY_LIMITS.LK_CM_MIN,
-                PLAUSIBILITY_LIMITS.LK_CM_MAX
               );
               const lilaOut = isOutOfRange(row.lila_cm, 5.0, 30.0);
 
@@ -281,19 +377,55 @@ export function VerificationSideBySide({
                   )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs min-w-0">
-                    {/* Tanggal Ukur */}
+                    {/* Umur Berdasarkan Bulan */}
+                    <label className="space-y-1 min-w-0">
+                      <span className="font-semibold text-[#0F292E]">
+                        Umur (Bulan)
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={59}
+                        step={1}
+                        inputMode="numeric"
+                        placeholder="0 - 59 bln"
+                        value={row.usia_bulan}
+                        onChange={(e) =>
+                          updateRow(idx, { usia_bulan: e.target.value })
+                        }
+                        className={`w-full min-w-0 max-w-full min-h-[48px] rounded-xl border px-3 text-base sm:text-sm tabular-nums ${
+                          isOutOfRange(row.usia_bulan, 0, 59)
+                            ? "border-red-500 bg-red-50"
+                            : "border-[#C5E4E8] bg-white"
+                        }`}
+                      />
+                    </label>
+
+                    {/* Tanggal Ukur (kosong bila tidak tertulis di foto; tidak auto-fill) */}
                     <label className="space-y-1 min-w-0">
                       <span className="font-semibold text-[#0F292E] flex justify-between">
                         <span>Tanggal Ukur *</span>
-                        {isLowConf(row.confidences.tgl_ukur, Boolean(row.tgl_ukur)) && (
+                        {!row.tgl_ukur.trim() ? (
+                          <span className="text-amber-700">Isi Manual</span>
+                        ) : isLowConf(row.confidences.tgl_ukur, Boolean(row.tgl_ukur)) ? (
                           <span className="text-amber-700">Ragu</span>
-                        )}
+                        ) : null}
                       </span>
                       <input
                         type="date"
                         value={row.tgl_ukur}
-                        onChange={(e) => updateRow(idx, { tgl_ukur: e.target.value })}
+                        onChange={(e) => {
+                          const nextDate = e.target.value;
+                          updateRow(idx, {
+                            tgl_ukur: nextDate,
+                            selected:
+                              !row.is_duplicate && Boolean(nextDate.trim()) && Boolean(row.bb_kg.trim())
+                                ? true
+                                : row.selected,
+                          });
+                        }}
                         className={`w-full min-w-0 max-w-full min-h-[48px] rounded-xl border px-3 text-base sm:text-sm tabular-nums ${
+                          !row.tgl_ukur.trim() ||
                           isLowConf(row.confidences.tgl_ukur, Boolean(row.tgl_ukur))
                             ? "border-amber-400 bg-amber-50"
                             : "border-[#C5E4E8] bg-white"
@@ -325,115 +457,111 @@ export function VerificationSideBySide({
                       />
                     </label>
 
-                    {/* Panjang / Tinggi Badan */}
-                    <label className="space-y-1 min-w-0">
-                      <span className="font-semibold text-[#0F292E] flex justify-between">
-                        <span>PB / TB (cm)</span>
-                        {isLowConf(row.confidences.pb_tb_cm, Boolean(row.pb_tb_cm)) && (
-                          <span className="text-amber-700">Ragu</span>
-                        )}
-                      </span>
-                      <input
-                        type="number"
-                        step="0.1"
-                        inputMode="decimal"
-                        value={row.pb_tb_cm}
-                        onChange={(e) => updateRow(idx, { pb_tb_cm: e.target.value })}
-                        className={`w-full min-w-0 max-w-full min-h-[48px] rounded-xl border px-3 text-base sm:text-sm tabular-nums ${
-                          pbOut
-                            ? "border-red-500 bg-red-50"
-                            : isLowConf(row.confidences.pb_tb_cm, Boolean(row.pb_tb_cm))
-                              ? "border-amber-400 bg-amber-50"
-                              : "border-[#C5E4E8] bg-white"
-                        }`}
-                      />
-                    </label>
+                    {/* Panjang / Tinggi Badan (hanya tampil bila ada angkanya pada Buku KIA) */}
+                    {row.hasPbTb && (
+                      <label className="space-y-1 min-w-0">
+                        <span className="font-semibold text-[#0F292E] flex justify-between">
+                          <span>PB / TB (cm)</span>
+                          {isLowConf(row.confidences.pb_tb_cm, Boolean(row.pb_tb_cm)) && (
+                            <span className="text-amber-700">Ragu</span>
+                          )}
+                        </span>
+                        <input
+                          type="number"
+                          step="0.1"
+                          inputMode="decimal"
+                          value={row.pb_tb_cm}
+                          onChange={(e) => updateRow(idx, { pb_tb_cm: e.target.value })}
+                          className={`w-full min-w-0 max-w-full min-h-[48px] rounded-xl border px-3 text-base sm:text-sm tabular-nums ${
+                            pbOut
+                              ? "border-red-500 bg-red-50"
+                              : isLowConf(row.confidences.pb_tb_cm, Boolean(row.pb_tb_cm))
+                                ? "border-amber-400 bg-amber-50"
+                                : "border-[#C5E4E8] bg-white"
+                          }`}
+                        />
+                      </label>
+                    )}
 
-                    {/* Cara Ukur */}
-                    <label className="space-y-1 min-w-0">
-                      <span className="font-semibold text-[#0F292E]">Cara Ukur</span>
-                      <select
-                        value={row.cara_ukur}
-                        onChange={(e) =>
-                          updateRow(idx, {
-                            cara_ukur: e.target.value as MeasurementMethod | "",
-                          })
-                        }
-                        className="w-full min-w-0 max-w-full min-h-[48px] truncate text-ellipsis rounded-xl border border-[#C5E4E8] bg-white pl-3 pr-8 text-base sm:text-sm"
-                      >
-                        <option value="">Otomatis sesuai usia</option>
-                        <option value="berbaring">Berbaring (PB)</option>
-                        <option value="berdiri">Berdiri (TB)</option>
-                      </select>
-                    </label>
+                    {/* Cara Ukur (hanya tampil bila PB/TB atau cara ukur tersedia) */}
+                    {row.hasCaraUkur && (
+                      <label className="space-y-1 min-w-0">
+                        <span className="font-semibold text-[#0F292E]">Cara Ukur</span>
+                        <select
+                          value={row.cara_ukur}
+                          onChange={(e) =>
+                            updateRow(idx, {
+                              cara_ukur: e.target.value as MeasurementMethod | "",
+                            })
+                          }
+                          className="w-full min-w-0 max-w-full min-h-[48px] truncate text-ellipsis rounded-xl border border-[#C5E4E8] bg-white pl-3 pr-8 text-base sm:text-sm"
+                        >
+                          <option value="">Otomatis sesuai usia</option>
+                          <option value="berbaring">Berbaring (PB)</option>
+                          <option value="berdiri">Berdiri (TB)</option>
+                        </select>
+                      </label>
+                    )}
 
-                    {/* Lingkar Kepala */}
-                    <label className="space-y-1 min-w-0">
-                      <span className="font-semibold text-[#0F292E]">Lingkar Kepala (cm)</span>
-                      <input
-                        type="number"
-                        step="0.1"
-                        inputMode="decimal"
-                        value={row.lk_cm}
-                        onChange={(e) => updateRow(idx, { lk_cm: e.target.value })}
-                        className={`w-full min-w-0 max-w-full min-h-[48px] rounded-xl border px-3 text-base sm:text-sm tabular-nums ${
-                          lkOut
-                            ? "border-red-500 bg-red-50"
-                            : isLowConf(row.confidences.lk_cm, Boolean(row.lk_cm))
-                              ? "border-amber-400 bg-amber-50"
-                              : "border-[#C5E4E8] bg-white"
-                        }`}
-                      />
-                    </label>
+                    {/* LiLA (hanya tampil bila ada angkanya pada Buku KIA) */}
+                    {row.hasLila && (
+                      <label className="space-y-1 min-w-0">
+                        <span className="font-semibold text-[#0F292E] flex justify-between">
+                          <span>LiLA (cm)</span>
+                          {isLowConf(row.confidences.lila_cm, Boolean(row.lila_cm)) && (
+                            <span className="text-amber-700">Ragu</span>
+                          )}
+                        </span>
+                        <input
+                          type="number"
+                          step="0.1"
+                          inputMode="decimal"
+                          value={row.lila_cm}
+                          onChange={(e) => updateRow(idx, { lila_cm: e.target.value })}
+                          className={`w-full min-w-0 max-w-full min-h-[48px] rounded-xl border px-3 text-base sm:text-sm tabular-nums ${
+                            lilaOut
+                              ? "border-red-500 bg-red-50"
+                              : isLowConf(row.confidences.lila_cm, Boolean(row.lila_cm))
+                                ? "border-amber-400 bg-amber-50"
+                                : "border-[#C5E4E8] bg-white"
+                          }`}
+                        />
+                      </label>
+                    )}
 
-                    {/* LiLA */}
-                    <label className="space-y-1 min-w-0">
-                      <span className="font-semibold text-[#0F292E]">LiLA (cm)</span>
-                      <input
-                        type="number"
-                        step="0.1"
-                        inputMode="decimal"
-                        value={row.lila_cm}
-                        onChange={(e) => updateRow(idx, { lila_cm: e.target.value })}
-                        className={`w-full min-w-0 max-w-full min-h-[48px] rounded-xl border px-3 text-base sm:text-sm tabular-nums ${
-                          lilaOut
-                            ? "border-red-500 bg-red-50"
-                            : isLowConf(row.confidences.lila_cm, Boolean(row.lila_cm))
-                              ? "border-amber-400 bg-amber-50"
-                              : "border-[#C5E4E8] bg-white"
-                        }`}
-                      />
-                    </label>
+                    {/* Imunisasi (hanya tampil bila tercatat pada Buku KIA) */}
+                    {row.hasImunisasi && (
+                      <label className="space-y-1 min-w-0">
+                        <span className="font-semibold text-[#0F292E]">Imunisasi</span>
+                        <input
+                          type="text"
+                          value={row.imunisasi}
+                          onChange={(e) => updateRow(idx, { imunisasi: e.target.value })}
+                          placeholder="Contoh: DPT-HB-Hib 2"
+                          className="w-full min-w-0 max-w-full min-h-[48px] rounded-xl border border-[#C5E4E8] bg-white px-3 text-base sm:text-sm"
+                        />
+                      </label>
+                    )}
 
-                    {/* Imunisasi */}
-                    <label className="space-y-1 min-w-0">
-                      <span className="font-semibold text-[#0F292E]">Imunisasi</span>
-                      <input
-                        type="text"
-                        value={row.imunisasi}
-                        onChange={(e) => updateRow(idx, { imunisasi: e.target.value })}
-                        placeholder="Contoh: DPT-HB-Hib 2"
-                        className="w-full min-w-0 max-w-full min-h-[48px] rounded-xl border border-[#C5E4E8] bg-white px-3 text-base sm:text-sm"
-                      />
-                    </label>
-
-                    {/* ASI Eksklusif */}
-                    <label className="space-y-1 min-w-0">
-                      <span className="font-semibold text-[#0F292E]">ASI Eksklusif</span>
-                      <select
-                        value={row.asi_eksklusif}
-                        onChange={(e) =>
-                          updateRow(idx, {
-                            asi_eksklusif: e.target.value as "" | "ya" | "tidak",
-                          })
-                        }
-                        className="w-full min-w-0 max-w-full min-h-[48px] truncate text-ellipsis rounded-xl border border-[#C5E4E8] bg-white pl-3 pr-8 text-base sm:text-sm"
-                      >
-                        <option value="">Tidak tercatat</option>
-                        <option value="ya">Ya</option>
-                        <option value="tidak">Tidak</option>
-                      </select>
-                    </label>
+                    {/* ASI Eksklusif (hanya tampil bila tercatat pada Buku KIA) */}
+                    {row.hasAsi && (
+                      <label className="space-y-1 min-w-0">
+                        <span className="font-semibold text-[#0F292E]">ASI Eksklusif</span>
+                        <select
+                          value={row.asi_eksklusif}
+                          onChange={(e) =>
+                            updateRow(idx, {
+                              asi_eksklusif: e.target.value as "" | "ya" | "tidak",
+                            })
+                          }
+                          className="w-full min-w-0 max-w-full min-h-[48px] truncate text-ellipsis rounded-xl border border-[#C5E4E8] bg-white pl-3 pr-8 text-base sm:text-sm"
+                        >
+                          <option value="">Tidak tercatat</option>
+                          <option value="ya">Ya</option>
+                          <option value="tidak">Tidak</option>
+                        </select>
+                      </label>
+                    )}
                   </div>
                 </Card>
               );
