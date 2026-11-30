@@ -79,7 +79,7 @@ export const KIA_EXTRACTION_JSON_SCHEMA = {
             type: "object",
             properties: {
               value: { type: ["string", "null"], description: "Tanggal YYYY-MM-DD" },
-              confidence: { type: "number", minimum: 0, maximum: 1 },
+              confidence: { type: "number", description: "Skor keyakinan 0.0 hingga 1.0" },
             },
             required: ["value", "confidence"],
             additionalProperties: false,
@@ -88,7 +88,7 @@ export const KIA_EXTRACTION_JSON_SCHEMA = {
             type: "object",
             properties: {
               value: { type: ["number", "null"], description: "Berat badan dalam kg" },
-              confidence: { type: "number", minimum: 0, maximum: 1 },
+              confidence: { type: "number", description: "Skor keyakinan 0.0 hingga 1.0" },
             },
             required: ["value", "confidence"],
             additionalProperties: false,
@@ -97,7 +97,7 @@ export const KIA_EXTRACTION_JSON_SCHEMA = {
             type: "object",
             properties: {
               value: { type: ["number", "null"], description: "Panjang/tinggi badan dalam cm" },
-              confidence: { type: "number", minimum: 0, maximum: 1 },
+              confidence: { type: "number", description: "Skor keyakinan 0.0 hingga 1.0" },
             },
             required: ["value", "confidence"],
             additionalProperties: false,
@@ -106,7 +106,7 @@ export const KIA_EXTRACTION_JSON_SCHEMA = {
             type: "object",
             properties: {
               value: { type: ["string", "null"], enum: ["berbaring", "berdiri", null] },
-              confidence: { type: "number", minimum: 0, maximum: 1 },
+              confidence: { type: "number", description: "Skor keyakinan 0.0 hingga 1.0" },
             },
             required: ["value", "confidence"],
             additionalProperties: false,
@@ -115,7 +115,7 @@ export const KIA_EXTRACTION_JSON_SCHEMA = {
             type: "object",
             properties: {
               value: { type: ["number", "null"], description: "Lingkar kepala dalam cm" },
-              confidence: { type: "number", minimum: 0, maximum: 1 },
+              confidence: { type: "number", description: "Skor keyakinan 0.0 hingga 1.0" },
             },
             required: ["value", "confidence"],
             additionalProperties: false,
@@ -124,7 +124,7 @@ export const KIA_EXTRACTION_JSON_SCHEMA = {
             type: "object",
             properties: {
               value: { type: ["number", "null"], description: "Lingkar lengan atas dalam cm" },
-              confidence: { type: "number", minimum: 0, maximum: 1 },
+              confidence: { type: "number", description: "Skor keyakinan 0.0 hingga 1.0" },
             },
             required: ["value", "confidence"],
             additionalProperties: false,
@@ -133,7 +133,7 @@ export const KIA_EXTRACTION_JSON_SCHEMA = {
             type: "object",
             properties: {
               value: { type: ["string", "null"] },
-              confidence: { type: "number", minimum: 0, maximum: 1 },
+              confidence: { type: "number", description: "Skor keyakinan 0.0 hingga 1.0" },
             },
             required: ["value", "confidence"],
             additionalProperties: false,
@@ -142,7 +142,7 @@ export const KIA_EXTRACTION_JSON_SCHEMA = {
             type: "object",
             properties: {
               value: { type: ["boolean", "null"] },
-              confidence: { type: "number", minimum: 0, maximum: 1 },
+              confidence: { type: "number", description: "Skor keyakinan 0.0 hingga 1.0" },
             },
             required: ["value", "confidence"],
             additionalProperties: false,

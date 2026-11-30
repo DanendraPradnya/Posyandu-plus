@@ -11,6 +11,7 @@ import { calculateAgeInMonths, validateAgeInMonths } from "../zscore/age";
 
 export interface MeasurementRowInput {
   tgl_ukur: string;
+  usia_bulan?: number | null;
   bb_kg: number | null;
   pb_tb_cm: number | null;
   cara_ukur: MeasurementMethod | null;
@@ -45,7 +46,20 @@ export function validateMeasurementRow(
   const warnings: string[] = [];
   let ageMonths: number | null = null;
 
-  // 1. Validasi tanggal pengukuran
+  // 1. Validasi tanggal pengukuran & usia bulan
+  const hasExplicitAge =
+    row.usia_bulan !== undefined &&
+    row.usia_bulan !== null &&
+    !Number.isNaN(row.usia_bulan);
+
+  if (hasExplicitAge) {
+    if (!Number.isInteger(row.usia_bulan) || (row.usia_bulan as number) < 0 || (row.usia_bulan as number) > 59) {
+      errors.push("Usia (bulan) harus berupa bilangan bulat antara 0 hingga 59 bulan.");
+    } else {
+      ageMonths = row.usia_bulan as number;
+    }
+  }
+
   if (!row.tgl_ukur || !ISO_DATE_REGEX.test(row.tgl_ukur)) {
     errors.push("Tanggal pengukuran wajib berformat YYYY-MM-DD.");
   } else {
@@ -56,12 +70,14 @@ export function validateMeasurementRow(
       errors.push("Tanggal pengukuran tidak boleh lebih awal dari tanggal lahir balita.");
     }
 
-    ageMonths = calculateAgeInMonths(childBirthDate, row.tgl_ukur);
-    const ageCheck = validateAgeInMonths(ageMonths);
-    if (!ageCheck.isValid) {
-      errors.push(
-        ageCheck.errorMessage ?? "Usia balita saat pengukuran harus 0-59 bulan."
-      );
+    if (!hasExplicitAge) {
+      ageMonths = calculateAgeInMonths(childBirthDate, row.tgl_ukur);
+      const ageCheck = validateAgeInMonths(ageMonths);
+      if (!ageCheck.isValid) {
+        errors.push(
+          ageCheck.errorMessage ?? "Usia balita saat pengukuran harus 0-59 bulan."
+        );
+      }
     }
   }
 
@@ -124,6 +140,78 @@ export function validateMeasurementRow(
     warnings,
     ageMonths,
   };
+}
+
+/**
+ * Menambahkan sejumlah bulan kalender ke tanggal ISO YYYY-MM-DD secara aman
+ * (menjaga batas akhir hari di bulan tujuan, mis. 31 Jan + 1 bln = 28/29 Feb).
+ */
+export function addMonthsToIsoDate(
+  birthDateIso: string,
+  monthsToAdd: number
+): string | null {
+  if (!ISO_DATE_REGEX.test(birthDateIso) || !Number.isInteger(monthsToAdd) || monthsToAdd < 0) {
+    return null;
+  }
+  const [yStr, mStr, dStr] = birthDateIso.split("-");
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) {
+    return null;
+  }
+
+  const totalMonths = (m - 1) + monthsToAdd;
+  const targetYear = y + Math.floor(totalMonths / 12);
+  const targetMonthIdx = totalMonths % 12; // 0..11
+  const lastDayOfTargetMonth = new Date(Date.UTC(targetYear, targetMonthIdx + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(d, lastDayOfTargetMonth);
+
+  const mm = String(targetMonthIdx + 1).padStart(2, "0");
+  const dd = String(clampedDay).padStart(2, "0");
+  return `${targetYear}-${mm}-${dd}`;
+}
+
+/**
+ * Pengaman untuk tabel Buku KIA 2024 berbasis Usia (Bulan) tanpa kolom tanggal (mis. hal. 130):
+ * Jika LLM mengembalikan baris dengan bb_kg terisi namun tgl_ukur = null dan baris_index
+ * berada pada rentang 0..59, isi estimasi tgl_ukur = childBirthDate + baris_index bulan
+ * dengan confidence 0.65 agar ditandai kuning untuk dikonfirmasi Kader.
+ */
+export function fillMissingDatesFromAgeIndex(
+  rows: ExtractedVisitRow[],
+  childBirthDate: string
+): ExtractedVisitRow[] {
+  if (!ISO_DATE_REGEX.test(childBirthDate)) {
+    return rows;
+  }
+
+  return rows.map((row) => {
+    if (
+      row.tgl_ukur.value !== null ||
+      row.bb_kg.value === null ||
+      !Number.isInteger(row.baris_index) ||
+      row.baris_index < 0 ||
+      row.baris_index > 59
+    ) {
+      return row;
+    }
+
+    const estimatedDate = addMonthsToIsoDate(childBirthDate, row.baris_index);
+    if (!estimatedDate) return row;
+
+    return {
+      ...row,
+      tgl_ukur: {
+        value: estimatedDate,
+        confidence: 0.65,
+      },
+      plausibility_warnings: [
+        ...(row.plausibility_warnings ?? []),
+        `Tanggal ukur diestimasi dari Usia (${row.baris_index} bulan) + tanggal lahir. Mohon sesuaikan bila berbeda.`,
+      ],
+    };
+  });
 }
 
 /**
@@ -213,6 +301,7 @@ export function checkMeasurementAnomalies(
     const zOutput = calculateAllZScores({
       birthDate: childBirthDate,
       measureDate: row.tgl_ukur,
+      ageMonthsOverride: row.usia_bulan ?? null,
       sex,
       weightKg: row.bb_kg,
       pbTbCm: row.pb_tb_cm,

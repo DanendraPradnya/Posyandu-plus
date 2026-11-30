@@ -2,10 +2,11 @@ import type { Metadata } from "next";
 import { createAdminClient } from "@/lib/supabase/server";
 import { hashShareToken, maskChildName } from "@/lib/share/token";
 import { calculateAgeInMonths, getTodayIsoLocal } from "@/lib/zscore/age";
+import { selectLatestHealthProfile } from "@/lib/clinical/profile-insights";
 import { BrandLogo, Card, StatusBadge } from "@/components/ui";
 import { HealthProfileCard } from "@/components/health/HealthProfileCard";
 import { KmsChart } from "@/components/kms/KmsChart";
-import type { HealthProfile, Measurement, Sex } from "@/lib/types";
+import type { EducationRecord, HealthProfile, Measurement, Sex } from "@/lib/types";
 
 export const metadata: Metadata = {
   title: "Hasil Pemantauan Pertumbuhan | Posyandu+",
@@ -17,6 +18,9 @@ export const metadata: Metadata = {
 };
 
 export const dynamic = "force-dynamic";
+
+const DEFAULT_DISCLAIMER =
+  "Informasi ini bukan pengganti konsultasi dengan bidan atau dokter.";
 
 function NeutralInvalidView() {
   return (
@@ -81,30 +85,48 @@ export default async function PublicShareResultPage({
     })
     .eq("id", link.id);
 
-  const [{ data: child }, { data: measurements }, { data: healthProfile }] =
-    await Promise.all([
-      adminClient
-        .from("children")
-        .select("nama, tgl_lahir, jenis_kelamin")
-        .eq("id", link.child_id)
-        .maybeSingle(),
-      adminClient
-        .from("measurements")
-        .select("*")
-        .eq("child_id", link.child_id)
-        .order("tgl_ukur", { ascending: true }),
-      adminClient
-        .from("health_profiles")
-        .select("*")
-        .eq("child_id", link.child_id)
-        .order("dihitung_pada", { ascending: false })
-        .limit(1)
-        .maybeSingle(),
-    ]);
+  const [
+    { data: child },
+    { data: measurements },
+    { data: healthProfiles },
+    { data: educationRow },
+  ] = await Promise.all([
+    adminClient
+      .from("children")
+      .select("nama, tgl_lahir, jenis_kelamin")
+      .eq("id", link.child_id)
+      .maybeSingle(),
+    adminClient
+      .from("measurements")
+      .select("*")
+      .eq("child_id", link.child_id)
+      .order("tgl_ukur", { ascending: true }),
+    adminClient
+      .from("health_profiles")
+      .select("*")
+      .eq("child_id", link.child_id),
+    adminClient
+      .from("education")
+      .select("*")
+      .eq("child_id", link.child_id)
+      .eq("status_review", "aktif")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+  ]);
 
   if (!child) {
     return <NeutralInvalidView />;
   }
+
+  const loadedMeasurements = (measurements ?? []) as Measurement[];
+  const loadedProfiles = (healthProfiles ?? []) as HealthProfile[];
+  const { profile: latestHealthProfile } = selectLatestHealthProfile(
+    loadedProfiles,
+    loadedMeasurements
+  );
+  const education = (educationRow ?? null) as EducationRecord | null;
+  const educationTips = Array.isArray(education?.tips) ? education.tips : [];
 
   const todayIso = getTodayIsoLocal();
   const ageMonths = Math.max(0, calculateAgeInMonths(child.tgl_lahir, todayIso));
@@ -131,13 +153,58 @@ export default async function PublicShareResultPage({
         </p>
       </header>
 
-      <HealthProfileCard profile={(healthProfile ?? null) as HealthProfile | null} />
+      <HealthProfileCard
+        profile={latestHealthProfile}
+        sex={child.jenis_kelamin as Sex}
+        measurements={loadedMeasurements}
+        profileHistory={loadedProfiles}
+      />
 
       <KmsChart
         sex={child.jenis_kelamin as Sex}
         currentAgeMonths={ageMonths}
-        measurements={(measurements ?? []) as Measurement[]}
+        measurements={loadedMeasurements}
       />
+
+      {education && educationTips.length > 0 && (
+        <Card variant="white" padding="md" className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-[#0F292E]">
+              Rekomendasi Gizi &amp; Perawatan Harian
+            </h2>
+            <span className="rounded-full bg-[#EDF8FA] border border-[#C5E4E8] px-2.5 py-0.5 text-[11px] font-semibold text-[#00857C]">
+              {education.is_fallback_statis ? "Panduan Standar KIA" : "Hasil AI"}
+            </span>
+          </div>
+
+          {education.anjuran_kritis_tetap && (
+            <div
+              role="alert"
+              className="rounded-xl border border-red-300 bg-[#FEE2E2] p-3 text-xs font-semibold text-[#B91C1C]"
+            >
+              {education.anjuran_kritis_tetap}
+            </div>
+          )}
+
+          <ol className="space-y-2.5">
+            {educationTips.map((tip, index) => (
+              <li
+                key={index}
+                className="flex items-start gap-3 rounded-xl border border-[#DCEEEF] bg-[#F7FBFC] p-3 text-xs sm:text-sm text-[#0F292E]"
+              >
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#00B9AD] text-xs font-bold text-white tabular-nums">
+                  {index + 1}
+                </span>
+                <span className="leading-relaxed">{tip}</span>
+              </li>
+            ))}
+          </ol>
+
+          <p className="rounded-xl bg-[#EDF8FA] px-3 py-2 text-[11px] font-medium text-[#4A666C]">
+            {education.disclaimer ?? DEFAULT_DISCLAIMER}
+          </p>
+        </Card>
+      )}
 
       <Card variant="white" padding="md" className="space-y-1.5">
         <h2 className="text-sm font-bold text-[#0F292E]">Catatan Penting</h2>
@@ -149,4 +216,3 @@ export default async function PublicShareResultPage({
     </main>
   );
 }
-

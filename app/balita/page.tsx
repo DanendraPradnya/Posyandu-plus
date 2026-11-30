@@ -11,6 +11,10 @@ import {
   hasChildMeasurement,
   type MeasurementSegment,
 } from "@/lib/measurement-status";
+import {
+  filterChildrenByRiskStatus,
+  type RiskFilter,
+} from "@/lib/clinical/profile-insights";
 import type { OverallHealthStatus, Posyandu, Sex, UserProfile } from "@/lib/types";
 import {
   BrandLogo,
@@ -38,7 +42,14 @@ interface ChildListItem {
   latestStatus: OverallHealthStatus | null;
 }
 
-type SortOption = "terbaru" | "nama";
+type SortOption = "terbaru" | "risiko" | "nama";
+
+const RISK_SORT_PRIORITY: Record<OverallHealthStatus, number> = {
+  Kritis: 4,
+  Berisiko: 3,
+  Waspada: 2,
+  Normal: 1,
+};
 
 function DaftarBalitaContent() {
   const router = useRouter();
@@ -56,6 +67,7 @@ function DaftarBalitaContent() {
   const [searchQuery, setSearchQuery] = useState("");
   const [sortBy, setSortBy] = useState<SortOption>("terbaru");
   const [segmentFilter, setSegmentFilter] = useState<MeasurementSegment>("all");
+  const [riskFilter, setRiskFilter] = useState<RiskFilter>("all");
 
   const todayIso = useMemo(() => getTodayIsoLocal(), []);
 
@@ -237,29 +249,49 @@ function DaftarBalitaContent() {
       hasChildMeasurement(c)
     ).length;
     const unmeasuredCount = total - measuredCount;
+    const kritisCount = childrenList.filter((c) => c.latestStatus === "Kritis").length;
+    const berisikoCount = childrenList.filter((c) => c.latestStatus === "Berisiko").length;
+    const waspadaCount = childrenList.filter((c) => c.latestStatus === "Waspada").length;
+    const normalCount = childrenList.filter((c) => c.latestStatus === "Normal").length;
+    const withProfileCount = kritisCount + berisikoCount + waspadaCount + normalCount;
 
-    return { total, measuredCount, unmeasuredCount };
+    return {
+      total,
+      measuredCount,
+      unmeasuredCount,
+      kritisCount,
+      berisikoCount,
+      waspadaCount,
+      normalCount,
+      withProfileCount,
+    };
   }, [childrenList]);
 
-  // Filter segmentasi, pencarian, & pengurutan daftar anak
+  // Filter segmentasi, status risiko, pencarian, & pengurutan daftar anak
   const filteredChildren = useMemo(() => {
     const segmented = filterChildrenByMeasurementSegment(
       childrenList,
       segmentFilter
     );
+    const riskFiltered = filterChildrenByRiskStatus(segmented, riskFilter);
     const query = searchQuery.trim().toLowerCase();
     const filtered = query
-      ? segmented.filter(
+      ? riskFiltered.filter(
           (c) =>
             c.nama.toLowerCase().includes(query) ||
             c.nama_ortu.toLowerCase().includes(query) ||
             c.banjar.toLowerCase().includes(query)
         )
-      : [...segmented];
+      : [...riskFiltered];
 
     filtered.sort((a, b) => {
       if (sortBy === "nama") {
         return a.nama.localeCompare(b.nama, "id");
+      }
+      if (sortBy === "risiko") {
+        const rankA = a.latestStatus ? RISK_SORT_PRIORITY[a.latestStatus] : 0;
+        const rankB = b.latestStatus ? RISK_SORT_PRIORITY[b.latestStatus] : 0;
+        if (rankB !== rankA) return rankB - rankA;
       }
       const dateA = a.latestMeasureDate ?? a.created_at;
       const dateB = b.latestMeasureDate ?? b.created_at;
@@ -267,7 +299,7 @@ function DaftarBalitaContent() {
     });
 
     return filtered;
-  }, [childrenList, segmentFilter, searchQuery, sortBy]);
+  }, [childrenList, segmentFilter, riskFilter, searchQuery, sortBy]);
 
   const assignedPosyanduName = useMemo(() => {
     if (!profile) return "Memuat Posyandu...";
@@ -435,6 +467,7 @@ function DaftarBalitaContent() {
               className="min-h-[48px] w-full min-w-0 max-w-full flex-1 truncate text-ellipsis rounded-full border border-[#C5E4E8] bg-white pl-3.5 pr-8 text-base sm:text-sm font-medium text-[#0F292E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00B9AD]"
             >
               <option value="terbaru">Kunjungan / Pendaftaran Terbaru</option>
+              <option value="risiko">Prioritas Risiko Tertinggi</option>
               <option value="nama">Nama Balita (A - Z)</option>
             </select>
           </div>
@@ -494,6 +527,42 @@ function DaftarBalitaContent() {
         </div>
       )}
 
+      {/* Filter Prioritas Risiko Profil Kesehatan (khusus Petugas bila ada data profil) */}
+      {!isLoading && !errorMsg && !isParent && metrics.withProfileCount > 0 && (
+        <div
+          aria-label="Filter prioritas risiko gizi"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#D5ECEF] bg-white px-3 py-2.5"
+        >
+          <span className="text-[11px] font-bold uppercase tracking-wide text-[#4A666C] mr-1">
+            Status Gizi:
+          </span>
+          {(
+            [
+              { key: "all", label: `Semua (${metrics.total})`, active: "bg-[#0F292E] text-white", idle: "bg-[#F7FBFC] text-[#4A666C] border-[#DCEEEF]" },
+              { key: "Kritis", label: `Kritis (${metrics.kritisCount})`, active: "bg-red-600 text-white", idle: "bg-red-50 text-red-800 border-red-200" },
+              { key: "Berisiko", label: `Berisiko (${metrics.berisikoCount})`, active: "bg-orange-600 text-white", idle: "bg-orange-50 text-orange-800 border-orange-200" },
+              { key: "Waspada", label: `Waspada (${metrics.waspadaCount})`, active: "bg-amber-600 text-white", idle: "bg-amber-50 text-amber-900 border-amber-200" },
+              { key: "Normal", label: `Normal (${metrics.normalCount})`, active: "bg-emerald-600 text-white", idle: "bg-emerald-50 text-emerald-800 border-emerald-200" },
+            ] as const
+          ).map((chip) => {
+            const isActive = riskFilter === chip.key;
+            return (
+              <button
+                key={chip.key}
+                type="button"
+                aria-pressed={isActive}
+                onClick={() => setRiskFilter(chip.key)}
+                className={`inline-flex min-h-[48px] items-center rounded-full border px-3 text-xs font-semibold transition-colors ${
+                  isActive ? `${chip.active} border-transparent shadow-sm` : chip.idle
+                }`}
+              >
+                {chip.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Daftar Anak dengan 3 State Eksplisit: Loading, Error, Empty */}
       <section aria-label="Daftar Anak" className="space-y-3.5">
         {isLoading ? (
@@ -525,6 +594,16 @@ function DaftarBalitaContent() {
               description={`Tidak ada balita yang cocok dengan kata kunci "${searchQuery}".`}
               actionLabel="Reset Pencarian"
               onAction={() => setSearchQuery("")}
+            />
+          ) : riskFilter !== "all" ? (
+            <EmptyState
+              title={`Tidak Ada Balita Berstatus ${riskFilter}`}
+              description={`Saat ini tidak ada balita dengan status profil kesehatan "${riskFilter}" pada filter yang dipilih.`}
+              actionLabel="Tampilkan Semua Status Gizi"
+              onAction={() => {
+                setRiskFilter("all");
+                setSegmentFilter("all");
+              }}
             />
           ) : segmentFilter === "unmeasured" ? (
             <EmptyState

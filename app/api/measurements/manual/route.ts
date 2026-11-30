@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getCurrentUser } from "@/lib/auth";
-import { createClient } from "@/lib/supabase/server";
+import { createAdminClient, createClient } from "@/lib/supabase/server";
+import { syncChildClinicalPipeline } from "@/lib/clinical/recompute-profile";
 import {
   ExtractionServiceError,
   createSupabaseExtractionRepository,
@@ -69,8 +70,25 @@ export async function POST(req: NextRequest) {
       { repo }
     );
 
+    const adminClient = createAdminClient();
+    const pipeline = await syncChildClinicalPipeline({
+      adminClient,
+      childId: child_id,
+      affectedMeasurementIds: [saved.id],
+      generateEducation: true,
+      forceRegenerateEducation: true,
+      userId: session.profile.id,
+    });
+
     return NextResponse.json(
-      { success: true, measurement: saved },
+      {
+        success: true,
+        measurement: saved,
+        zscores: pipeline.zscores,
+        healthProfile: pipeline.latestHealthProfile,
+        alerts: pipeline.alerts,
+        education: pipeline.education,
+      },
       { status: 201 }
     );
   } catch (err: unknown) {

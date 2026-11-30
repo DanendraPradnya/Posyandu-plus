@@ -111,6 +111,18 @@ export interface TriggeredRule {
   alasan_awam: string; // Penjelasan bahasa awam untuk Kader/Orang Tua
 }
 
+export interface HealthProfileAiInsight {
+  headline: string;
+  priority_action: string;
+  next_follow_up_label: string;
+  key_highlights: string[];
+  monitoring_focus: string;
+  is_ai_generated: boolean;
+  model_used: string | null;
+  prompt_version: string;
+  generated_at: string; // ISO timestamp
+}
+
 export interface HealthProfile {
   id: string;
   child_id: string;
@@ -120,6 +132,7 @@ export interface HealthProfile {
   status_lila?: string | null;
   aturan_terpicu: TriggeredRule[];
   tren_bb?: "Naik (N)" | "Tidak Naik (T)" | "Kunjungan Pertama";
+  ai_insight?: HealthProfileAiInsight | null;
   dihitung_pada: string;
 }
 

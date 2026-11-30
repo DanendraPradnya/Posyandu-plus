@@ -272,7 +272,7 @@ export async function extractKiaFromImage(
   const fallbackModel = deps.fallbackModel ?? getDefaultFallbackModel();
   const endpoint =
     deps.openAiEndpoint ?? "https://api.openai.com/v1/chat/completions";
-  const timeoutMs = deps.timeoutMs ?? 12_000;
+  const timeoutMs = deps.timeoutMs ?? 45_000;
   const maxRetries = Math.max(0, deps.maxRetriesPerModel ?? 1);
   const fetcher = deps.fetcher ?? fetch;
   const apiKey = deps.apiKey ?? process.env.OPENAI_API_KEY;

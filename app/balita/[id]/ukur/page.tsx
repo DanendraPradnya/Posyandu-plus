@@ -194,6 +194,7 @@ function UkurBalitaContent() {
     selectedRows: Array<{
       baris_index: number;
       tgl_ukur: string;
+      usia_bulan: number | null;
       bb_kg: number;
       pb_tb_cm: number | null;
       cara_ukur: MeasurementMethod | null;
@@ -239,6 +240,7 @@ function UkurBalitaContent() {
 
   const handleSubmitManual = async (row: {
     tgl_ukur: string;
+    usia_bulan: number | null;
     bb_kg: number;
     pb_tb_cm: number | null;
     cara_ukur: MeasurementMethod | null;

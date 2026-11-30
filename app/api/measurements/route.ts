@@ -2,27 +2,20 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { createAdminClient, createClient } from "@/lib/supabase/server";
 import { validateMeasurementRow } from "@/lib/validation/measurement";
-import { calculateAllZScores } from "@/lib/zscore";
-import {
-  evaluateHealthRulesAndProfile,
-  type VisitHistoryEntry,
-} from "@/lib/rules";
+import { classifyLila } from "@/lib/zscore";
+import { syncChildClinicalPipeline } from "@/lib/clinical/recompute-profile";
 import { diffCorrectedFields, logExtractionAttempt } from "@/lib/ai/extraction-logger";
 import { logger } from "@/lib/logger";
 import type {
   DataSource,
   ExtractedVisitRow,
-  HealthProfile,
-  IndicatorType,
-  Measurement,
   MeasurementMethod,
-  Sex,
-  ZScoreResult,
 } from "@/lib/types";
 
 interface SaveMeasurementRowPayload {
   baris_index?: number;
   tgl_ukur: string;
+  usia_bulan?: number | null;
   bb_kg: number;
   pb_tb_cm?: number | null;
   cara_ukur?: MeasurementMethod | null;
@@ -126,6 +119,7 @@ export async function POST(req: NextRequest) {
       const check = validateMeasurementRow(
         {
           tgl_ukur: r.tgl_ukur,
+          usia_bulan: r.usia_bulan ?? null,
           bb_kg: r.bb_kg,
           pb_tb_cm: r.pb_tb_cm ?? null,
           cara_ukur: r.cara_ukur ?? null,
@@ -178,10 +172,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 4. Simpan setiap baris ke `measurements` dan hitung Z-Score deterministik
+    // 4. Simpan setiap baris ke `measurements`
     const nowIso = new Date().toISOString();
     const savedMeasurements = [];
-    const savedZScores: ZScoreResult[] = [];
     const lilaClassifications: Array<{ tgl_ukur: string; status: string | null }> = [];
 
     for (let i = 0; i < rows.length; i++) {
@@ -219,58 +212,9 @@ export async function POST(req: NextRequest) {
 
       savedMeasurements.push(insertedMeasurement);
 
-      // Hitung Z-Score deterministik (Permenkes 2/2020 / WHO 2006)
-      const zOutput = calculateAllZScores({
-        birthDate: child.tgl_lahir,
-        measureDate: r.tgl_ukur,
-        sex: child.jenis_kelamin as Sex,
-        weightKg: r.bb_kg,
-        pbTbCm: r.pb_tb_cm ?? null,
-        measurementMethod: r.cara_ukur ?? null,
-        headCircumferenceCm: r.lk_cm ?? null,
-        armCircumferenceCm: r.lila_cm ?? null,
-      });
-
-      const activeIndicators: IndicatorType[] = [
-        "BB/U",
-        zOutput.activeLengthHeightIndicator,
-        zOutput.activeWeightLengthHeightIndicator,
-        "IMT/U",
-      ];
-      if (r.lk_cm !== null && r.lk_cm !== undefined) {
-        activeIndicators.push("LK/U");
-      }
-
-      const zscoreRowsToInsert = activeIndicators.map((ind) => {
-        const res = zOutput.results[ind];
-        return {
-          measurement_id: insertedMeasurement.id,
-          indikator: res.indikator,
-          nilai_z: res.nilai_z,
-          klasifikasi: res.klasifikasi,
-          flag_biologis_tidak_mungkin: res.flag_biologis_tidak_mungkin,
-          koreksi_cara_ukur_cm: res.koreksi_cara_ukur_cm,
-          versi_tabel: res.versi_tabel,
-        };
-      });
-
-      const { data: insertedZ, error: zErr } = await adminClient
-        .from("zscores")
-        .insert(zscoreRowsToInsert)
-        .select("*");
-
-      if (zErr) {
-        logger.error("Gagal menyimpan hasil Z-Score", {
-          measurementId: insertedMeasurement.id,
-          error: zErr.message,
-        });
-      } else if (insertedZ) {
-        savedZScores.push(...(insertedZ as ZScoreResult[]));
-      }
-
       lilaClassifications.push({
         tgl_ukur: r.tgl_ukur,
-        status: zOutput.lilaClassification,
+        status: classifyLila(r.lila_cm ?? null, usiaBulan),
       });
 
       // Catat koreksi manual Kader pada ekstraksi AI untuk pelacakan KPI-6
@@ -320,109 +264,28 @@ export async function POST(req: NextRequest) {
         .eq("id", extractionJobId);
     }
 
-    // 6. Evaluasi aturan R1-R8 & perbarui health_profiles + alerts (Fase 3 - B6 & B7)
-    let latestHealthProfile: HealthProfile | null = null;
-    const createdAlerts: Array<Record<string, unknown>> = [];
-
-    const { data: allChildMeasurements } = await adminClient
-      .from("measurements")
-      .select("*")
-      .eq("child_id", childId)
-      .order("tgl_ukur", { ascending: true });
-
-    if (allChildMeasurements && allChildMeasurements.length > 0) {
-      const mIds = allChildMeasurements.map((m) => m.id as string);
-      const { data: allChildZScores } = await adminClient
-        .from("zscores")
-        .select("*")
-        .in("measurement_id", mIds);
-
-      const zByMeasurement = new Map<string, ZScoreResult[]>();
-      for (const z of (allChildZScores ?? []) as ZScoreResult[]) {
-        const mid = z.measurement_id ?? "";
-        const list = zByMeasurement.get(mid) ?? [];
-        list.push(z);
-        zByMeasurement.set(mid, list);
-      }
-
-      const history: VisitHistoryEntry[] = (allChildMeasurements as Measurement[]).map(
-        (m) => ({
-          measurement: m,
-          zscores: zByMeasurement.get(m.id) ?? [],
-        })
-      );
-
-      for (const savedM of savedMeasurements) {
-        const evaluated = evaluateHealthRulesAndProfile({
-          sex: child.jenis_kelamin as Sex,
-          history,
-          targetMeasurementId: savedM.id as string,
-        });
-
-        const { data: upsertedProfile, error: hpErr } = await adminClient
-          .from("health_profiles")
-          .upsert(
-            {
-              child_id: childId,
-              measurement_id: evaluated.measurementId,
-              status_keseluruhan: evaluated.statusKeseluruhan,
-              status_per_indikator: evaluated.statusPerIndikator,
-              status_lila: evaluated.statusLila,
-              aturan_terpicu: evaluated.aturanTerpicu,
-              tren_bb: evaluated.trenBb,
-              dihitung_pada: nowIso,
-            },
-            { onConflict: "measurement_id" }
-          )
-          .select("*")
-          .single();
-
-        if (hpErr) {
-          logger.error("Gagal menyimpan health_profiles", {
-            measurementId: savedM.id,
-            error: hpErr.message,
-          });
-        } else if (upsertedProfile) {
-          latestHealthProfile = upsertedProfile as HealthProfile;
-        }
-
-        if (evaluated.aturanTerpicu.length > 0) {
-          const alertRows = evaluated.aturanTerpicu.map((rule) => ({
-            child_id: childId,
-            measurement_id: evaluated.measurementId,
-            kode_aturan: rule.kode,
-            tingkat: rule.tingkat,
-            pesan_awam: rule.alasan_awam,
-            status_kirim: "ditampilkan_aplikasi",
-          }));
-
-          const { data: insertedAlerts, error: alertErr } = await adminClient
-            .from("alerts")
-            .upsert(alertRows, {
-              onConflict: "measurement_id,kode_aturan",
-              ignoreDuplicates: true,
-            })
-            .select("*");
-
-          if (alertErr) {
-            logger.error("Gagal menyimpan alerts", {
-              measurementId: savedM.id,
-              error: alertErr.message,
-            });
-          } else if (insertedAlerts) {
-            createdAlerts.push(...insertedAlerts);
-          }
-        }
-      }
-    }
+    // 6. Sinkronisasi pipeline klinis terpusat (Z-Score -> Health Profiles kronologis -> Alerts -> Insight AI -> Education)
+    const affectedIds = savedMeasurements.map((m) => m.id as string);
+    const pipelineResult = await syncChildClinicalPipeline({
+      adminClient,
+      childId,
+      affectedMeasurementIds: affectedIds,
+      generateInsight: true,
+      forceRegenerateInsight: true,
+      generateEducation: true,
+      forceRegenerateEducation: true,
+      userId: session.authUserId,
+    });
 
     return NextResponse.json(
       {
         measurements: savedMeasurements,
-        zscores: savedZScores,
+        zscores: pipelineResult.zscores,
         lilaClassifications,
-        healthProfile: latestHealthProfile,
-        alerts: createdAlerts,
+        healthProfile: pipelineResult.latestHealthProfile,
+        profileInsight: pipelineResult.profileInsight,
+        alerts: pipelineResult.alerts,
+        education: pipelineResult.education,
       },
       { status: 201 }
     );

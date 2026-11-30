@@ -22,6 +22,8 @@ export * from "./lms";
 export interface CalculateZScoresInput {
   birthDate: string; // YYYY-MM-DD
   measureDate: string; // YYYY-MM-DD
+  /** Opsional: usia bulan eksplisit (0-59) dari input petugas / tabel Buku KIA berbasis Usia (Bulan) */
+  ageMonthsOverride?: number | null;
   sex: Sex;
   weightKg: number;
   pbTbCm: number | null;
@@ -53,6 +55,7 @@ export function calculateAllZScores(
   const {
     birthDate,
     measureDate,
+    ageMonthsOverride,
     sex,
     weightKg,
     pbTbCm,
@@ -61,8 +64,14 @@ export function calculateAllZScores(
     armCircumferenceCm,
   } = input;
 
-  // 1. Usia balita
-  const ageMonths = calculateAgeInMonths(birthDate, measureDate);
+  // 1. Usia balita (gunakan usia_bulan eksplisit bila valid, jika tidak hitung dari tgl lahir & tgl ukur)
+  const ageMonths =
+    typeof ageMonthsOverride === "number" &&
+    Number.isInteger(ageMonthsOverride) &&
+    ageMonthsOverride >= 0 &&
+    ageMonthsOverride <= 59
+      ? ageMonthsOverride
+      : calculateAgeInMonths(birthDate, measureDate);
   const ageValidation = validateAgeInMonths(ageMonths);
 
   // 2. Pemilihan indikator berdasarkan usia (< 24 bulan vs >= 24 bulan)
