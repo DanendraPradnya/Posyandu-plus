@@ -123,8 +123,8 @@ describe("Fase 3 - Aturan R1-R8, Profil Kesehatan, KMS & Tautan Bagikan (B6, B7,
     const resR2 = evaluateHealthRulesAndProfile({ sex: "M", history: [v1, v2] });
     expect(resR2.aturanTerpicu.some((r) => r.kode === "R2")).toBe(true);
 
-    // R3a: 12 bln laki-laki garis merah = 7.8 kg -> uji 7.7 kg (masih > -3 SD)
-    const vRed = makeVisit("m3", birth, "M", "2026-01-01", 7.7, 71.0);
+    // R3a: 12 bln laki-laki garis merah Permenkes 2/2020 = 7.7 kg -> uji 7.6 kg (masih > -3 SD = 6.9 kg)
+    const vRed = makeVisit("m3", birth, "M", "2026-01-01", 7.6, 71.0);
     const resR3a = evaluateHealthRulesAndProfile({ sex: "M", history: [vRed] });
     expect(resR3a.aturanTerpicu.some((r) => r.kode === "R3a")).toBe(true);
     expect(resR3a.statusKeseluruhan).toBe("Berisiko");

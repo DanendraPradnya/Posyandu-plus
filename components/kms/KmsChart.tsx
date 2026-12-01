@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -15,8 +15,14 @@ import {
 } from "chart.js";
 import { Line } from "react-chartjs-2";
 import { Card } from "@/components/ui";
-import { REF_KMS_LINE, getAccumulativeKbmGrams } from "@/lib/rules/ref-data";
-import { LMS_TABLE, type LmsPoint } from "@/lib/zscore/lms-data";
+import {
+  buildKmsTabModel,
+  computeNtByMeasurementId,
+  type ChartXYPoint,
+  type KmsAgeRange,
+  type KmsChartTab,
+  type ThresholdGuideItem,
+} from "@/lib/kms/chart-data";
 import type { Measurement, Sex } from "@/lib/types";
 
 ChartJS.register(
@@ -30,7 +36,7 @@ ChartJS.register(
   Filler
 );
 
-export type KmsChartTab = "bbu" | "pbtbu" | "bbpbtb";
+export type { KmsChartTab };
 
 export interface KmsChartProps {
   sex: Sex;
@@ -38,14 +44,21 @@ export interface KmsChartProps {
   measurements: Measurement[];
 }
 
-function valueFromLms(point: LmsPoint, z: number): number {
-  const { L, M, S } = point;
-  if (Math.abs(L) < 1e-6) {
-    return Number((M * Math.exp(S * z)).toFixed(2));
-  }
-  const base = 1 + L * S * z;
-  if (base <= 0) return Number(M.toFixed(2));
-  return Number((M * Math.pow(base, 1 / L)).toFixed(2));
+const TAB_ITEMS: readonly { id: KmsChartTab; label: string; shortLabel: string }[] = [
+  { id: "bbu", label: "KMS BB/U", shortLabel: "KMS BB/U" },
+  { id: "pbtbu", label: "PB/TB per Usia", shortLabel: "PB/TB / Usia" },
+  { id: "bbpbtb", label: "BB per PB/TB", shortLabel: "BB / PB-TB" },
+];
+
+const TONE_BADGE_CLASS: Record<ThresholdGuideItem["tone"], string> = {
+  kritis: "border-red-200 bg-[#FEE2E2] text-[#B91C1C]",
+  berisiko: "border-orange-200 bg-[#FFEDD5] text-[#C2410C]",
+  waspada: "border-amber-200 bg-[#FEF3C7] text-[#B45309]",
+  normal: "border-emerald-200 bg-[#DCFCE7] text-[#15803D]",
+};
+
+function formatDecimalId(val: number, digits = 2): string {
+  return val.toFixed(digits).replace(/\.?0+$/, "").replace(".", ",");
 }
 
 export function KmsChart({
@@ -54,9 +67,26 @@ export function KmsChart({
   measurements,
 }: KmsChartProps) {
   const [activeTab, setActiveTab] = useState<KmsChartTab>("bbu");
-  const [kmsRange, setKmsRange] = useState<"0-2" | "2-5">(
+  const [kmsRange, setKmsRange] = useState<KmsAgeRange>(
     currentAgeMonths <= 24 ? "0-2" : "2-5"
   );
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
+  const tabRefs = useRef<Record<KmsChartTab, HTMLButtonElement | null>>({
+    bbu: null,
+    pbtbu: null,
+    bbpbtb: null,
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    setPrefersReducedMotion(mq.matches);
+    const onChange = (event: MediaQueryListEvent) => {
+      setPrefersReducedMotion(event.matches);
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   const sortedMeasurements = useMemo(
     () =>
@@ -64,195 +94,140 @@ export function KmsChart({
     [measurements]
   );
 
-  // Hitung status N/T per kunjungan untuk tooltip KMS BB/U
-  const ntByMeasurementId = useMemo(() => {
-    const map = new Map<string, "N" | "T" | "-">();
-    for (let i = 0; i < sortedMeasurements.length; i++) {
-      const curr = sortedMeasurements[i]!;
-      if (i === 0) {
-        map.set(curr.id, "-");
-        continue;
-      }
-      const prev = sortedMeasurements[i - 1]!;
-      const gainGram = Math.round((curr.bb_kg - prev.bb_kg) * 1000);
-      const reqKbm = getAccumulativeKbmGrams(
+  const ntByMeasurementId = useMemo(
+    () => computeNtByMeasurementId(sortedMeasurements, sex),
+    [sortedMeasurements, sex]
+  );
+
+  const model = useMemo(
+    () =>
+      buildKmsTabModel({
+        tab: activeTab,
         sex,
-        prev.usia_bulan,
-        curr.usia_bulan
-      );
-      map.set(curr.id, curr.bb_kg > prev.bb_kg && gainGram >= reqKbm ? "N" : "T");
-    }
-    return map;
-  }, [sortedMeasurements, sex]);
+        kmsRange,
+        sortedMeasurements,
+        ntByMeasurementId,
+      }),
+    [activeTab, sex, kmsRange, sortedMeasurements, ntByMeasurementId]
+  );
 
   const primaryColor = sex === "M" ? "#0284C7" : "#DB2777";
-  const primaryLight = sex === "M" ? "rgba(2, 132, 199, 0.15)" : "rgba(219, 39, 119, 0.15)";
+  const latestPointIndex = model.childPoints.length - 1;
 
-  // -------------------------------------------------------------------------
-  // Data Grafik 1: KMS BB/U Gaya Buku KIA
-  // -------------------------------------------------------------------------
-  const bbuData = useMemo(() => {
-    const lines = REF_KMS_LINE.filter(
-      (p) => p.sex === sex && p.chart === kmsRange
-    );
-    const minAge = kmsRange === "0-2" ? 0 : 25;
-    const maxAge = kmsRange === "0-2" ? 24 : 60;
-
-    const childPoints = sortedMeasurements
-      .filter((m) => m.usia_bulan >= minAge && m.usia_bulan <= maxAge)
-      .map((m) => ({
-        x: m.usia_bulan,
-        y: m.bb_kg,
-        tgl: m.tgl_ukur,
-        nt: ntByMeasurementId.get(m.id) ?? "-",
-      }));
+  const chartData = useMemo(() => {
+    const curveMeaningByLabel = new Map<string, string>();
+    for (const curve of model.sdCurves) {
+      curveMeaningByLabel.set(curve.label, curve.meaning);
+    }
 
     return {
       datasets: [
         {
-          label: "Berat Badan Anak (kg)",
-          data: childPoints,
+          label: model.childDatasetLabel,
+          data: model.childPoints,
           borderColor: primaryColor,
           backgroundColor: primaryColor,
-          borderWidth: 2.5,
-          pointRadius: 5,
-          pointHoverRadius: 7,
+          borderWidth: 3,
+          pointBackgroundColor: primaryColor,
+          pointBorderColor: "#FFFFFF",
+          pointBorderWidth: 2,
+          pointRadius: (ctx: { dataIndex: number }) =>
+            ctx.dataIndex === latestPointIndex ? 7 : 5,
+          pointHoverRadius: 8,
+          pointHitRadius: 12,
           tension: 0.15,
+          order: 0,
         },
-        {
-          label: "Garis Oranye (+1 SD)",
-          data: lines.map((p) => ({ x: p.ageMonth, y: p.orangeLineKg })),
-          borderColor: "#F97316",
-          backgroundColor: "rgba(249, 115, 22, 0.08)",
-          borderWidth: 2,
-          borderDash: [5, 4],
+        ...model.sdCurves.map((curve, idx) => ({
+          label: curve.label,
+          data: curve.data,
+          borderColor: curve.color,
+          backgroundColor: curve.color,
+          borderWidth: curve.borderWidth,
+          borderDash: curve.dash,
           pointRadius: 0,
-          tension: 0.3,
-        },
-        {
-          label: "Garis Merah (-2 SD)",
-          data: lines.map((p) => ({ x: p.ageMonth, y: p.redLineKg })),
-          borderColor: "#DC2626",
-          backgroundColor: "rgba(220, 38, 38, 0.08)",
-          borderWidth: 2,
-          pointRadius: 0,
-          tension: 0.3,
-        },
-      ],
-    };
-  }, [sex, kmsRange, sortedMeasurements, ntByMeasurementId, primaryColor]);
-
-  // -------------------------------------------------------------------------
-  // Data Grafik 2: PB/TB menurut Usia (-3 s.d. +3 SD)
-  // -------------------------------------------------------------------------
-  const pbtbuData = useMemo(() => {
-    const isUnder2 = kmsRange === "0-2";
-    const key = `${isUnder2 ? "PB/U" : "TB/U"}_${sex}`;
-    const rawLms = (LMS_TABLE[key] ?? []).filter((_, idx) => idx % 2 === 0);
-    const minAge = isUnder2 ? 0 : 24;
-    const maxAge = isUnder2 ? 24 : 60;
-
-    const childPoints = sortedMeasurements
-      .filter(
-        (m) =>
-          m.pb_tb_cm !== null && m.usia_bulan >= minAge && m.usia_bulan <= maxAge
-      )
-      .map((m) => ({ x: m.usia_bulan, y: m.pb_tb_cm! }));
-
-    const sdLevels = [
-      { z: 3, label: "+3 SD", color: "#94A3B8", dash: [4, 4] },
-      { z: 2, label: "+2 SD", color: "#F59E0B", dash: [4, 4] },
-      { z: 0, label: "Median (0 SD)", color: "#10B981", dash: [] },
-      { z: -2, label: "-2 SD (Pendek)", color: "#F97316", dash: [4, 4] },
-      { z: -3, label: "-3 SD (Sangat Pendek)", color: "#DC2626", dash: [] },
-    ];
-
-    return {
-      datasets: [
-        {
-          label: "PB/TB Anak (cm)",
-          data: childPoints,
-          borderColor: primaryColor,
-          backgroundColor: primaryColor,
-          borderWidth: 2.5,
-          pointRadius: 5,
-          tension: 0.15,
-        },
-        ...sdLevels.map((sd) => ({
-          label: sd.label,
-          data: rawLms.map((p) => ({ x: p.x, y: valueFromLms(p, sd.z) })),
-          borderColor: sd.color,
-          borderWidth: sd.z === 0 || sd.z === -3 ? 2 : 1.5,
-          borderDash: sd.dash,
-          pointRadius: 0,
+          pointHoverRadius: 4,
+          pointHitRadius: 4,
           tension: 0.25,
+          order: idx + 1,
+          // Simpan metadata keterangan untuk callback tooltip
+          parsing: undefined,
         })),
       ],
+      curveMeaningByLabel,
     };
-  }, [sex, kmsRange, sortedMeasurements, primaryColor]);
+  }, [model, primaryColor, latestPointIndex]);
 
-  // -------------------------------------------------------------------------
-  // Data Grafik 3: BB menurut PB/TB (-3 s.d. +3 SD)
-  // -------------------------------------------------------------------------
-  const bbpbtbData = useMemo(() => {
-    const isUnder2 = kmsRange === "0-2";
-    const key = `${isUnder2 ? "BB/PB" : "BB/TB"}_${sex}`;
-    const rawLms = (LMS_TABLE[key] ?? []).filter((_, idx) => idx % 4 === 0);
+  const isUnder2 = kmsRange === "0-2";
 
-    const childPoints = sortedMeasurements
-      .filter((m) => m.pb_tb_cm !== null)
-      .map((m) => ({ x: m.pb_tb_cm!, y: m.bb_kg }))
-      .sort((a, b) => a.x - b.x);
-
-    const sdLevels = [
-      { z: 3, label: "+3 SD (Obesitas)", color: "#9333EA", dash: [4, 4] },
-      { z: 2, label: "+2 SD (Gizi Lebih)", color: "#F59E0B", dash: [4, 4] },
-      { z: 0, label: "Median (0 SD)", color: "#10B981", dash: [] },
-      { z: -2, label: "-2 SD (Gizi Kurang)", color: "#F97316", dash: [4, 4] },
-      { z: -3, label: "-3 SD (Gizi Buruk)", color: "#DC2626", dash: [] },
-    ];
+  const options: ChartOptions<"line"> = useMemo(() => {
+    const meaningMap = chartData.curveMeaningByLabel;
+    const isBbpbtb = activeTab === "bbpbtb";
+    const xMin = isBbpbtb ? (isUnder2 ? 45 : 65) : isUnder2 ? 0 : 24;
+    const xMax = isBbpbtb ? (isUnder2 ? 110 : 120) : isUnder2 ? 24 : 60;
 
     return {
-      datasets: [
-        {
-          label: "Pengukuran Anak",
-          data: childPoints,
-          borderColor: primaryColor,
-          backgroundColor: primaryColor,
-          borderWidth: 2.5,
-          pointRadius: 5,
-          tension: 0.15,
-        },
-        ...sdLevels.map((sd) => ({
-          label: sd.label,
-          data: rawLms.map((p) => ({ x: p.x, y: valueFromLms(p, sd.z) })),
-          borderColor: sd.color,
-          borderWidth: sd.z === 0 || sd.z === -3 ? 2 : 1.5,
-          borderDash: sd.dash,
-          pointRadius: 0,
-          tension: 0.25,
-        })),
-      ],
-    };
-  }, [sex, kmsRange, sortedMeasurements, primaryColor]);
-
-  const options: ChartOptions<"line"> = useMemo(
-    () => ({
       responsive: true,
       maintainAspectRatio: false,
+      animation: prefersReducedMotion ? false : { duration: 180 },
+      interaction: {
+        mode: "nearest",
+        intersect: true,
+      },
       plugins: {
         legend: {
-          position: "bottom",
-          labels: { boxWidth: 12, font: { size: 11 } },
+          display: false,
         },
         tooltip: {
+          backgroundColor: "#111827",
+          titleColor: "#FFFFFF",
+          bodyColor: "#F8FAFC",
+          cornerRadius: 12,
+          padding: 10,
           callbacks: {
-            afterLabel: (ctx) => {
-              const raw = ctx.raw as { tgl?: string; nt?: string };
+            title: (items) => {
+              const first = items[0];
+              if (!first) return "";
+              const raw = first.raw as ChartXYPoint | undefined;
               if (raw?.tgl) {
-                return `Tgl: ${raw.tgl} | Status KMS: ${raw.nt ?? "-"}`;
+                if (isBbpbtb) {
+                  return `${isUnder2 ? "PB" : "TB"} ${formatDecimalId(raw.x, 1)} cm (Usia ${raw.usiaBulan ?? "-"} bln)`;
+                }
+                return `Usia ${raw.x} bulan (${raw.tgl})`;
               }
-              return undefined;
+              return isBbpbtb
+                ? `PB/TB Referensi: ${formatDecimalId(first.parsed.x ?? 0, 1)} cm`
+                : `Usia Referensi: ${first.parsed.x} bulan`;
+            },
+            label: (ctx) => {
+              const raw = ctx.raw as ChartXYPoint | undefined;
+              const val = ctx.parsed.y ?? 0;
+              const unit = activeTab === "pbtbu" ? "cm" : "kg";
+              if (raw?.tgl) {
+                const zText =
+                  raw.zScore !== null && raw.zScore !== undefined
+                    ? ` | Z-Score: ${formatDecimalId(raw.zScore, 2)} SD`
+                    : "";
+                return `${ctx.dataset.label}: ${formatDecimalId(val, 2)} ${unit}${zText}`;
+              }
+              return `${ctx.dataset.label}: ${formatDecimalId(val, 2)} ${unit}`;
+            },
+            afterLabel: (ctx) => {
+              const raw = ctx.raw as ChartXYPoint | undefined;
+              if (raw?.tgl) {
+                const lines: string[] = [];
+                if (raw.klasifikasi) {
+                  lines.push(`Klasifikasi: ${raw.klasifikasi}`);
+                }
+                if (activeTab === "bbu") {
+                  lines.push(`Tgl: ${raw.tgl} | Status KMS: ${raw.nt ?? "-"}`);
+                } else {
+                  lines.push(`Tgl Ukur: ${raw.tgl}`);
+                }
+                return lines;
+              }
+              const meaning = meaningMap.get(ctx.dataset.label ?? "");
+              return meaning ? meaning : undefined;
             },
           },
         },
@@ -260,147 +235,304 @@ export function KmsChart({
       scales: {
         x: {
           type: "linear",
+          ...(isBbpbtb
+            ? { suggestedMin: xMin, suggestedMax: xMax }
+            : { min: xMin, max: xMax }),
+          ticks: {
+            color: "#475569",
+            font: { size: 11 },
+            stepSize: isBbpbtb ? 10 : isUnder2 ? 3 : 6,
+          },
+          grid: {
+            color: "#E2E8F0",
+          },
           title: {
             display: true,
-            text:
-              activeTab === "bbpbtb"
-                ? "Panjang / Tinggi Badan (cm)"
-                : "Usia (bulan)",
+            text: model.xAxisLabel,
+            color: "#0F292E",
             font: { size: 11, weight: "bold" },
           },
         },
         y: {
+          ticks: {
+            color: "#475569",
+            font: { size: 11 },
+          },
+          grid: {
+            color: "#E2E8F0",
+          },
           title: {
             display: true,
-            text: activeTab === "pbtbu" ? "PB / TB (cm)" : "Berat Badan (kg)",
+            text: model.yAxisLabel,
+            color: "#0F292E",
             font: { size: 11, weight: "bold" },
           },
         },
       },
-    }),
-    [activeTab]
-  );
+    };
+  }, [
+    activeTab,
+    isUnder2,
+    model.xAxisLabel,
+    model.yAxisLabel,
+    chartData.curveMeaningByLabel,
+    prefersReducedMotion,
+  ]);
+
+  const handleTabKeyDown = (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    currentIndex: number
+  ) => {
+    let nextIndex = currentIndex;
+    if (event.key === "ArrowRight") {
+      nextIndex = (currentIndex + 1) % TAB_ITEMS.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (currentIndex - 1 + TAB_ITEMS.length) % TAB_ITEMS.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = TAB_ITEMS.length - 1;
+    } else {
+      return;
+    }
+    event.preventDefault();
+    const nextTab = TAB_ITEMS[nextIndex]!.id;
+    setActiveTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
+  };
 
   return (
-    <Card variant="white" padding="md" className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 className="text-sm font-bold text-[#0F292E]">
-            KMS Digital ({sex === "M" ? "Laki-laki" : "Perempuan"})
+    <Card variant="white" padding="md" className="space-y-3 min-w-0 max-w-full">
+      {/* Header Judul Klinis & Pengalih Rentang Usia */}
+      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5 min-w-0">
+        <div className="min-w-0 space-y-0.5">
+          <h2 className="text-sm font-bold text-[#0F292E] leading-snug">
+            {model.title}
           </h2>
-          <p className="text-[11px] text-[#4A666C]">
-            Standar Buku KIA &amp; Permenkes No. 2 Tahun 2020
+          <p className="text-[11px] text-[#4A666C] leading-snug">
+            {model.subtitle}
           </p>
         </div>
 
-        <div className="flex rounded-xl border border-[#C5E4E8] p-0.5 bg-[#F7FBFC]">
+        <div
+          role="group"
+          aria-label="Pilih rentang usia grafik KMS"
+          className="inline-flex self-start shrink-0 rounded-xl border border-[#C5E4E8] p-0.5 bg-[#F7FBFC]"
+        >
           <button
             type="button"
+            aria-pressed={kmsRange === "0-2"}
             onClick={() => setKmsRange("0-2")}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg min-h-[48px] ${
+            className={`min-h-[48px] px-3 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#0D536B] focus-visible:outline-offset-2 ${
               kmsRange === "0-2"
-                ? "bg-[#00B9AD] text-white"
-                : "text-[#4A666C]"
+                ? "bg-[#0D536B] text-white shadow-sm"
+                : "text-[#475569] hover:text-[#0F292E]"
             }`}
           >
             0-24 Bln
           </button>
           <button
             type="button"
+            aria-pressed={kmsRange === "2-5"}
             onClick={() => setKmsRange("2-5")}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg min-h-[48px] ${
+            className={`min-h-[48px] px-3 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#0D536B] focus-visible:outline-offset-2 ${
               kmsRange === "2-5"
-                ? "bg-[#00B9AD] text-white"
-                : "text-[#4A666C]"
+                ? "bg-[#0D536B] text-white shadow-sm"
+                : "text-[#475569] hover:text-[#0F292E]"
             }`}
           >
-            25-60 Bln
+            24-60 Bln
           </button>
         </div>
       </div>
 
       {/* Tab Indikator */}
-      <div role="tablist" aria-label="Pilih grafik indikator KMS" className="grid grid-cols-3 gap-1.5 rounded-xl bg-[#EDF8FA] p-1">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "bbu"}
-          onClick={() => setActiveTab("bbu")}
-          className={`min-h-[48px] rounded-lg px-2 text-xs font-bold transition-colors ${
-            activeTab === "bbu"
-              ? "bg-white text-[#0F292E] shadow-sm"
-              : "text-[#4A666C]"
-          }`}
-        >
-          KMS BB/U
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "pbtbu"}
-          onClick={() => setActiveTab("pbtbu")}
-          className={`min-h-[48px] rounded-lg px-2 text-xs font-bold transition-colors ${
-            activeTab === "pbtbu"
-              ? "bg-white text-[#0F292E] shadow-sm"
-              : "text-[#4A666C]"
-          }`}
-        >
-          PB/TB per Usia
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "bbpbtb"}
-          onClick={() => setActiveTab("bbpbtb")}
-          className={`min-h-[48px] rounded-lg px-2 text-xs font-bold transition-colors ${
-            activeTab === "bbpbtb"
-              ? "bg-white text-[#0F292E] shadow-sm"
-              : "text-[#4A666C]"
-          }`}
-        >
-          BB per PB/TB
-        </button>
-      </div>
-
       <div
-        className="h-[290px] w-full rounded-xl border border-[#DCEEEF] p-2"
-        style={{ backgroundColor: primaryLight }}
+        role="tablist"
+        aria-label="Pilih grafik indikator KMS"
+        className="grid grid-cols-3 gap-1 rounded-xl bg-[#EDF8FA] p-1 min-w-0"
       >
-        <Line
-          data={
-            activeTab === "bbu"
-              ? bbuData
-              : activeTab === "pbtbu"
-                ? pbtbuData
-                : bbpbtbData
-          }
-          options={options}
-        />
+        {TAB_ITEMS.map((item, idx) => {
+          const isSelected = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              ref={(el) => {
+                tabRefs.current[item.id] = el;
+              }}
+              id={`kms-tab-${item.id}`}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              tabIndex={isSelected ? 0 : -1}
+              onClick={() => setActiveTab(item.id)}
+              onKeyDown={(e) => handleTabKeyDown(e, idx)}
+              className={`min-h-[48px] min-w-0 rounded-lg px-1.5 sm:px-2.5 text-[11px] sm:text-xs font-bold border-b-[3px] transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#0D536B] focus-visible:outline-offset-1 ${
+                isSelected
+                  ? "bg-white text-[#0D536B] border-[#0D536B] shadow-sm"
+                  : "text-[#475569] border-transparent hover:text-[#0F292E]"
+              }`}
+            >
+              <span className="sm:hidden">{item.shortLabel}</span>
+              <span className="hidden sm:inline">{item.label}</span>
+            </button>
+          );
+        })}
       </div>
 
-      {/* Ringkasan N/T jika ada riwayat */}
-      {activeTab === "bbu" && sortedMeasurements.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 pt-1">
-          {sortedMeasurements.map((m) => {
-            const nt = ntByMeasurementId.get(m.id) ?? "-";
-            return (
+      {/* Panel Grafik + Legenda + Keterangan Ambang Batas */}
+      <figure
+        role="tabpanel"
+        aria-labelledby={`kms-tab-${activeTab}`}
+        className="space-y-3 min-w-0"
+      >
+        <div className="h-[290px] sm:h-[330px] w-full rounded-xl border border-[#DCEEEF] bg-white p-2 sm:p-3">
+          <Line
+            data={{ datasets: chartData.datasets }}
+            options={options}
+            aria-label={model.title}
+          />
+        </div>
+
+        {/* Status kosong / di luar rentang aktif */}
+        {measurements.length === 0 ? (
+          <p className="rounded-xl border border-dashed border-[#C5E4E8] bg-[#F7FBFC] px-3 py-2 text-xs text-[#4A666C]">
+            Belum ada catatan pengukuran anak. Kurva referensi Permenkes No. 2 Tahun 2020 (-3 SD s.d. +3 SD) tetap ditampilkan sebagai acuan.
+          </p>
+        ) : model.emptyRangeNotice ? (
+          <p className="rounded-xl border border-[#C5E4E8] bg-[#F7FBFC] px-3 py-2 text-xs text-[#4A666C]">
+            {model.emptyRangeNotice}
+          </p>
+        ) : null}
+
+        {/* Legenda Garis SD Lengkap (Warna + Pola Garis) */}
+        <div className="space-y-1.5 rounded-xl border border-[#DCEEEF] bg-[#F7FBFC] p-2.5">
+          <p className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+            Legenda Kurva Standar Deviasi (-3 SD s.d. +3 SD)
+          </p>
+          <ul className="grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-1.5 text-[11px] text-[#0F292E]">
+            <li className="flex items-center gap-1.5 font-semibold min-w-0">
               <span
-                key={m.id}
-                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
-                  nt === "N"
-                    ? "bg-emerald-100 text-emerald-800"
-                    : nt === "T"
-                      ? "bg-amber-100 text-amber-900"
-                      : "bg-gray-100 text-gray-700"
+                aria-hidden="true"
+                className="inline-block h-3 w-3 shrink-0 rounded-full border-2 border-white shadow-sm"
+                style={{ backgroundColor: primaryColor }}
+              />
+              <span className="truncate">Data Anak</span>
+            </li>
+            {model.sdCurves.map((curve) => (
+              <li
+                key={curve.z}
+                className={`flex items-center gap-1.5 min-w-0 ${
+                  curve.isPrimaryThreshold ? "font-semibold" : "text-[#475569]"
                 }`}
               >
-                Bln {m.usia_bulan}: {m.bb_kg} kg ({nt})
-              </span>
-            );
-          })}
+                <svg
+                  width="22"
+                  height="8"
+                  viewBox="0 0 22 8"
+                  aria-hidden="true"
+                  className="shrink-0"
+                >
+                  <line
+                    x1="0"
+                    y1="4"
+                    x2="22"
+                    y2="4"
+                    stroke={curve.color}
+                    strokeWidth={curve.isPrimaryThreshold ? 2.5 : 1.75}
+                    strokeDasharray={
+                      curve.dash.length > 0 ? curve.dash.join(",") : undefined
+                    }
+                  />
+                </svg>
+                <span className="truncate">{curve.label}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        {/* Keterangan Ambang Batas Klinis (Bukan Warna Semata) */}
+        <div className="space-y-1.5">
+          <p className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+            Ambang Batas {model.indicatorLabel} (Permenkes No. 2 Tahun 2020)
+          </p>
+          <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+            {model.thresholdGuide.map((item) => (
+              <li
+                key={item.range}
+                className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${TONE_BADGE_CLASS[item.tone]}`}
+              >
+                <span className="font-bold tabular-nums shrink-0">
+                  {item.range}
+                </span>
+                <span className="text-right leading-tight">{item.label}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <figcaption className="sr-only">
+          Grafik {model.title} ({model.subtitle}) menampilkan 7 kurva referensi standar deviasi dari -3 SD hingga +3 SD beserta {model.childPoints.length} titik pengukuran anak.
+        </figcaption>
+
+        {model.childPoints.length > 0 && (
+          <div className="sr-only">
+            <table>
+              <caption>Ringkasan titik grafik {model.title}</caption>
+              <thead>
+                <tr>
+                  <th scope="col">{model.xAxisLabel}</th>
+                  <th scope="col">{model.yAxisLabel}</th>
+                  <th scope="col">Z-Score</th>
+                  <th scope="col">Klasifikasi</th>
+                </tr>
+              </thead>
+              <tbody>
+                {model.childPoints.map((pt, idx) => (
+                  <tr key={`${pt.tgl ?? idx}-${pt.x}`}>
+                    <td>{pt.x}</td>
+                    <td>{pt.y}</td>
+                    <td>
+                      {pt.zScore !== null && pt.zScore !== undefined
+                        ? `${pt.zScore} SD`
+                        : "-"}
+                    </td>
+                    <td>{pt.klasifikasi ?? "-"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </figure>
+
+      {/* Ringkasan N/T jika ada riwayat pada tab BB/U */}
+      {activeTab === "bbu" && sortedMeasurements.length > 0 && (
+        <div className="space-y-1 pt-1">
+          <p className="text-[11px] font-semibold text-[#475569]">
+            Riwayat Kenaikan Berat Badan (KBM):
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {sortedMeasurements.map((m) => {
+              const nt = ntByMeasurementId.get(m.id) ?? "-";
+              return (
+                <span
+                  key={m.id}
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                    nt === "N"
+                      ? "bg-[#DCFCE7] text-[#15803D]"
+                      : nt === "T"
+                        ? "bg-[#FEF3C7] text-[#B45309]"
+                        : "bg-slate-100 text-slate-700"
+                  }`}
+                >
+                  Bln {m.usia_bulan}: {formatDecimalId(m.bb_kg, 2)} kg ({nt})
+                </span>
+              );
+            })}
+          </div>
         </div>
       )}
     </Card>
   );
 }
-

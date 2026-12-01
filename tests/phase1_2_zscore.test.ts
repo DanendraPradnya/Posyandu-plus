@@ -82,17 +82,17 @@ describe("Verifikasi Fase 1.2: Z-Score Engine Deterministik (F1-12 s.d. F1-20)",
       expect(lms?.S).toBeCloseTo(0.14602, 5);
     });
 
-    it("melakukan interpolasi linear untuk nilai x non-integer", () => {
-      // Panjang 72.5 cm (antara 72 cm dan 73 cm pada BB/PB Laki-laki)
-      const lms72 = getLmsParameters("BB/PB", "M", 72);
-      const lms73 = getLmsParameters("BB/PB", "M", 73);
-      const lmsMid = getLmsParameters("BB/PB", "M", 72.5);
+    it("melakukan interpolasi linear untuk nilai x di antara dua titik tabel (langkah 0,5 cm)", () => {
+      // Panjang 72.25 cm (di tengah antara titik eksak 72.0 cm dan 72.5 cm pada BB/PB Laki-laki Permenkes 2/2020)
+      const lms72 = getLmsParameters("BB/PB", "M", 72.0);
+      const lms725 = getLmsParameters("BB/PB", "M", 72.5);
+      const lmsMid = getLmsParameters("BB/PB", "M", 72.25);
 
       expect(lms72).not.toBeNull();
-      expect(lms73).not.toBeNull();
+      expect(lms725).not.toBeNull();
       expect(lmsMid).not.toBeNull();
 
-      const expectedM = (lms72!.M + lms73!.M) / 2;
+      const expectedM = (lms72!.M + lms725!.M) / 2;
       expect(lmsMid!.M).toBeCloseTo(expectedM, 4);
     });
 

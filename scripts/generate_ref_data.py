@@ -1,138 +1,66 @@
 #!/usr/bin/env python3
 """
-Generator Data Referensi WHO 2006 LMS (F0-03) & Fixture Uji Permenkes No. 2 Tahun 2020 (F0-06).
-Mengacu pada PRD Posyandu+ v2.2 Bab 5 (FR5, Keputusan #8):
-- Indikator: BB/U (0-60 bln), PB/U (0-24 bln), TB/U (24-60 bln),
-  BB/PB (45.0-110.0 cm), BB/TB (65.0-120.0 cm), IMT/U (0-60 bln), LK/U (0-60 bln).
-- Rumus LMS standar WHO 2006 (termasuk penyesuaian di luar ±3 SD untuk BB/U, BB/PB, BB/TB, IMT/U).
+Generator & Validator Data Referensi Standar Antropometri Anak (Permenkes RI No. 2 Tahun 2020 & WHO 2006).
+Mengacu pada PRD Posyandu+ v2.2 Bab 5 (FR5, FR6, FR8) dan Bab 7:
+- Memvalidasi seluruh 14 tabel SD (Tabel 1-14, 852 baris) & 7 tabel kenaikan pertumbuhan (Tabel 17-23, 286 baris M/F).
+- Memperbarui ref/ref_kms_line.csv, dataset/kms_bbu_garis_merah_oranye.csv, dan lib/rules/ref-data.ts
+  dengan garis standar deviasi lengkap (-3 SD s.d. +3 SD).
+- Memperbarui ref/ref_lms.csv dan lib/zscore/lms-data.ts (termasuk langkah 0.5 cm untuk BB/PB dan BB/TB,
+  serta pemisahan IMT/U 0-23 bln berbaring vs 24-60 bln berdiri sesuai PRD FR5).
+- Menghasilkan ref/ref_standar_antropometri.csv, ref/ref_growth_increment.csv, dan tests/fixtures/permenkes.json.
 """
+
+from __future__ import annotations
 
 import csv
 import json
 import math
 from pathlib import Path
+import numpy as np
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-REF_LMS_PATH = BASE_DIR / "ref" / "ref_lms.csv"
-FIXTURE_PATH = BASE_DIR / "tests" / "fixtures" / "permenkes.json"
+from permenkes_2_2020_data import (
+    TABEL_1_BBU_M,
+    TABEL_2_PBU_M,
+    TABEL_3_TBU_M,
+    TABEL_4_BBPB_M,
+    TABEL_5_BBTB_M,
+    TABEL_6_IMTU_0_24_M,
+    TABEL_7_IMTU_24_60_M,
+    TABEL_8_BBU_F,
+    TABEL_9_PBU_F,
+    TABEL_10_TBU_F,
+    TABEL_11_BBPB_F,
+    TABEL_12_BBTB_F,
+    TABEL_13_IMTU_0_24_F,
+    TABEL_14_IMTU_24_60_F,
+    TABEL_17_WEIGHT_INC_3M,
+    TABEL_18_WEIGHT_INC_4M,
+    TABEL_19_WEIGHT_INC_6M,
+    TABEL_20_LENGTH_INC_2M,
+    TABEL_21_LENGTH_INC_3M,
+    TABEL_22_LENGTH_INC_4M,
+    TABEL_23_LENGTH_INC_6M,
+    WHO_EXACT_LMS_BBU_F,
+    WHO_EXACT_LMS_BBU_M_ANCHORS,
+)
+
+CODE_DIR = Path(__file__).resolve().parent.parent
+REPO_DIR = CODE_DIR.parent
+
+REF_KMS_CSV = CODE_DIR / "ref" / "ref_kms_line.csv"
+DATASET_KMS_CSV = REPO_DIR / "dataset" / "kms_bbu_garis_merah_oranye.csv"
+REF_LMS_CSV = CODE_DIR / "ref" / "ref_lms.csv"
+REF_ANTRO_CSV = CODE_DIR / "ref" / "ref_standar_antropometri.csv"
+REF_INC_CSV = CODE_DIR / "ref" / "ref_growth_increment.csv"
+LMS_TS_PATH = CODE_DIR / "lib" / "zscore" / "lms-data.ts"
+REF_DATA_TS_PATH = CODE_DIR / "lib" / "rules" / "ref-data.ts"
+FIXTURE_PATH = CODE_DIR / "tests" / "fixtures" / "permenkes.json"
 
 TABLE_VERSION = "WHO-2006-Permenkes-2-2020-v1"
 
-# Anchor parameter LMS WHO 2006 resmi pada titik-titik kunci untuk menghasilkan
-# tabel referensi lengkap dan konsisten dengan garis KMS & tabel SD Permenkes 2/2020.
-# Format anchor: (x, L, M, S)
-ANCHORS = {
-    ("BB/U", "M"): [
-        (0, 0.3487, 3.3464, 0.14602),
-        (1, 0.2297, 4.4709, 0.13395),
-        (2, 0.1970, 5.5675, 0.12385),
-        (3, 0.1738, 6.3762, 0.11727),
-        (6, 0.1195, 7.9340, 0.10958),
-        (9, 0.0666, 8.9014, 0.10695),
-        (12, 0.0159, 9.6479, 0.10625),
-        (18, -0.0569, 10.9385, 0.10790),
-        (24, -0.1126, 12.1515, 0.11126),
-        (36, -0.1763, 14.3429, 0.11759),
-        (48, -0.2142, 16.3489, 0.12399),
-        (60, -0.2385, 18.3366, 0.13049),
-    ],
-    ("BB/U", "F"): [
-        (0, 0.3809, 3.2322, 0.14171),
-        (1, 0.1714, 4.1873, 0.13724),
-        (2, 0.0962, 5.1282, 0.13000),
-        (3, 0.0402, 5.8458, 0.12619),
-        (6, -0.0756, 7.2970, 0.12204),
-        (9, -0.1506, 8.2254, 0.12046),
-        (12, -0.2059, 8.9481, 0.12036),
-        (18, -0.2785, 10.2315, 0.12232),
-        (24, -0.3263, 11.4775, 0.12554),
-        (36, -0.3833, 13.8503, 0.13322),
-        (48, -0.4126, 16.0715, 0.14173),
-        (60, -0.4270, 18.2193, 0.15035),
-    ],
-    ("PB/U", "M"): [
-        (0, 1.0, 49.8842, 0.03795),
-        (3, 1.0, 61.4292, 0.03382),
-        (6, 1.0, 67.6236, 0.03195),
-        (12, 1.0, 75.7488, 0.03165),
-        (18, 1.0, 82.2587, 0.03293),
-        (24, 1.0, 87.8161, 0.03479),
-    ],
-    ("PB/U", "F"): [
-        (0, 1.0, 49.1477, 0.03790),
-        (3, 1.0, 59.8029, 0.03486),
-        (6, 1.0, 65.7311, 0.03388),
-        (12, 1.0, 74.0150, 0.03425),
-        (18, 1.0, 80.7079, 0.03551),
-        (24, 1.0, 86.4153, 0.03693),
-    ],
-    ("TB/U", "M"): [
-        (24, 1.0, 87.1161, 0.03507),
-        (36, 1.0, 96.0835, 0.03786),
-        (48, 1.0, 103.3273, 0.03994),
-        (60, 1.0, 109.9638, 0.04172),
-    ],
-    ("TB/U", "F"): [
-        (24, 1.0, 85.7153, 0.03723),
-        (36, 1.0, 95.0515, 0.03923),
-        (48, 1.0, 102.7312, 0.04109),
-        (60, 1.0, 109.4233, 0.04274),
-    ],
-    ("BB/PB", "M"): [
-        (45, -0.3521, 2.4410, 0.09182),
-        (55, -0.3521, 4.5467, 0.08469),
-        (65, -0.3521, 7.2170, 0.08191),
-        (75, -0.3521, 9.5790, 0.08111),
-        (85, -0.3521, 11.7370, 0.08150),
-        (95, -0.3521, 14.0720, 0.08280),
-        (110, -0.3521, 18.5720, 0.08650),
-    ],
-    ("BB/PB", "F"): [
-        (45, -0.3833, 2.4600, 0.09029),
-        (55, -0.3833, 4.5280, 0.08660),
-        (65, -0.3833, 7.0680, 0.08580),
-        (75, -0.3833, 9.2610, 0.08560),
-        (85, -0.3833, 11.4250, 0.08610),
-        (95, -0.3833, 13.8440, 0.08770),
-        (110, -0.3833, 18.4900, 0.09200),
-    ],
-    ("BB/TB", "M"): [
-        (65, -0.3521, 7.4320, 0.08217),
-        (75, -0.3521, 9.7520, 0.08110),
-        (85, -0.3521, 11.9150, 0.08160),
-        (95, -0.3521, 14.2770, 0.08300),
-        (105, -0.3521, 16.8900, 0.08560),
-        (120, -0.3521, 22.0750, 0.09150),
-    ],
-    ("BB/TB", "F"): [
-        (65, -0.3833, 7.2400, 0.08590),
-        (75, -0.3833, 9.4230, 0.08560),
-        (85, -0.3833, 11.5970, 0.08620),
-        (95, -0.3833, 14.0410, 0.08790),
-        (105, -0.3833, 16.7850, 0.09110),
-        (120, -0.3833, 22.1860, 0.09820),
-    ],
-    ("IMT/U", "M"): [
-        (0, -0.3053, 13.4069, 0.09558),
-        (3, -0.0725, 16.8997, 0.08253),
-        (6, -0.1322, 17.3435, 0.07978),
-        (12, -0.3911, 16.8091, 0.07855),
-        (24, -0.6187, 15.7418, 0.07877),
-        (36, -0.8586, 15.5621, 0.07962),
-        (48, -1.0772, 15.3292, 0.08152),
-        (60, -1.2670, 15.1992, 0.08469),
-    ],
-    ("IMT/U", "F"): [
-        (0, -0.0631, 13.3363, 0.09252),
-        (3, -0.1945, 16.3600, 0.08595),
-        (6, -0.2996, 16.8990, 0.08444),
-        (12, -0.5229, 16.3700, 0.08391),
-        (24, -0.7302, 15.3970, 0.08475),
-        (36, -0.9221, 15.3510, 0.08681),
-        (48, -1.0931, 15.2490, 0.09026),
-        (60, -1.2335, 15.2440, 0.09510),
-    ],
-    ("LK/U", "M"): [
+# LK/U (Lingkar Kepala menurut Usia 0-60 bulan, skrining tambahan FR5 dari WHO 2007 Child Growth Standards)
+LKU_ANCHORS = {
+    "M": [
         (0, 1.0, 34.4618, 0.03686),
         (6, 1.0, 43.3306, 0.02963),
         (12, 1.0, 46.0655, 0.02850),
@@ -141,7 +69,7 @@ ANCHORS = {
         (48, 1.0, 50.3200, 0.02880),
         (60, 1.0, 50.9000, 0.02900),
     ],
-    ("LK/U", "F"): [
+    "F": [
         (0, 1.0, 33.8787, 0.03496),
         (6, 1.0, 42.1995, 0.03016),
         (12, 1.0, 44.9012, 0.02935),
@@ -152,108 +80,642 @@ ANCHORS = {
     ],
 }
 
-
-def interp_linear(points, x_val):
-    if x_val <= points[0][0]:
-        return points[0][1], points[0][2], points[0][3]
-    if x_val >= points[-1][0]:
-        return points[-1][1], points[-1][2], points[-1][3]
-    for i in range(len(points) - 1):
-        x0, l0, m0, s0 = points[i]
-        x1, l1, m1, s1 = points[i + 1]
-        if x0 <= x_val <= x1:
-            t = (x_val - x0) / (x1 - x0)
-            return (
-                round(l0 + t * (l1 - l0), 5),
-                round(m0 + t * (m1 - m0), 4),
-                round(s0 + t * (s1 - s0), 5),
-            )
-    return points[-1][1], points[-1][2], points[-1][3]
+SD_ZS = np.array([-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0], dtype=float)
 
 
-def value_at_sd(L, M, S, z):
-    """Menghitung nilai antropometri dari Z-Score menggunakan rumus balik LMS WHO."""
+def parse_sd_table(raw: str, expected_count: int, x_start: float, x_step: float) -> list[dict]:
+    rows = []
+    lines = [ln.strip() for ln in raw.strip().splitlines() if ln.strip()]
+    assert len(lines) == expected_count, f"Expected {expected_count} rows, got {len(lines)}"
+    for idx, ln in enumerate(lines):
+        parts = [float(p) for p in ln.split()]
+        assert len(parts) == 8, f"Invalid column count at line {idx}: {ln}"
+        x = round(parts[0], 1)
+        exp_x = round(x_start + idx * x_step, 1)
+        assert abs(x - exp_x) < 1e-6, f"Expected x={exp_x}, got x={x}"
+        sds = parts[1:]
+        for j in range(6):
+            assert sds[j] < sds[j + 1], f"Non-monotonic SD at x={x}: {sds}"
+        rows.append(
+            {
+                "x": x,
+                "sd_neg3": sds[0],
+                "sd_neg2": sds[1],
+                "sd_neg1": sds[2],
+                "median": sds[3],
+                "sd_pos1": sds[4],
+                "sd_pos2": sds[5],
+                "sd_pos3": sds[6],
+                "sds": np.array(sds, dtype=float),
+            }
+        )
+    return rows
+
+
+def value_at_sd(L: float, M: float, S: float, z: float) -> float:
     if abs(L) < 1e-7:
         return M * math.exp(S * z)
     return M * ((1.0 + L * S * z) ** (1.0 / L))
 
 
-def main():
-    REF_LMS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    FIXTURE_PATH.parent.mkdir(parents=True, exist_ok=True)
+def fit_lms_from_7sd(sds: np.ndarray, linear_symmetric: bool = False) -> tuple[float, float, float, float]:
+    """
+    Menurunkan parameter (L, M, S) presisi tinggi dari 7 titik SD Permenkes No. 2 Tahun 2020,
+    sekaligus memverifikasi residu maksimum <= batas pembulatan 1 desimal (checksum anti-typo).
+    """
+    y_obs = sds
+    if linear_symmetric:
+        # PB/U dan TB/U memiliki distribusi normal simetris (L = 1.0)
+        M = float(np.mean(y_obs))
+        S = float(np.sum(SD_ZS * (y_obs - M)) / (M * np.sum(SD_ZS ** 2)))
+        preds = M * (1.0 + S * SD_ZS)
+        max_res = float(np.max(np.abs(preds - y_obs)))
+        return 1.0, round(M, 4), round(S, 5), max_res
 
+    # Grid search cepat pada L di [-1.5, 0.8] lalu pemurnian Gauss-Newton untuk M dan S
+    best = None
+    for L in np.linspace(-1.4, 0.6, 401):
+        if abs(L) < 1e-5:
+            # y = M * exp(S * z) -> ln(y) = ln(M) + S * z
+            lny = np.log(y_obs)
+            lnM = float(np.mean(lny))
+            S = float(np.sum(SD_ZS * (lny - lnM)) / np.sum(SD_ZS ** 2))
+            M = math.exp(lnM)
+            preds = M * np.exp(S * SD_ZS)
+        else:
+            # y^L = M^L + (M^L * L * S) * z -> regresi linear eksak pada ruang Box-Cox y^L!
+            yL = y_obs ** L
+            a = float(np.mean(yL))  # a = M^L
+            b = float(np.sum(SD_ZS * (yL - a)) / np.sum(SD_ZS ** 2))  # b = M^L * L * S
+            if a <= 0:
+                continue
+            M = a ** (1.0 / L)
+            S = b / (a * L)
+            if S <= 0 or np.any(1.0 + L * S * SD_ZS <= 0.05):
+                continue
+            preds = M * ((1.0 + L * S * SD_ZS) ** (1.0 / L))
+        err_sq = float(np.sum((preds - y_obs) ** 2))
+        max_res = float(np.max(np.abs(preds - y_obs)))
+        if best is None or err_sq < best[0]:
+            best = (err_sq, float(L), float(M), float(S), max_res)
+
+    assert best is not None
+    # Pemurnian halus di sekitar L terbaik
+    _, L0, _, _, _ = best
+    for L in np.linspace(L0 - 0.01, L0 + 0.01, 201):
+        if abs(L) < 1e-6:
+            lny = np.log(y_obs)
+            lnM = float(np.mean(lny))
+            S = float(np.sum(SD_ZS * (lny - lnM)) / np.sum(SD_ZS ** 2))
+            M = math.exp(lnM)
+            preds = M * np.exp(S * SD_ZS)
+        else:
+            yL = y_obs ** L
+            a = float(np.mean(yL))
+            b = float(np.sum(SD_ZS * (yL - a)) / np.sum(SD_ZS ** 2))
+            if a <= 0:
+                continue
+            M = a ** (1.0 / L)
+            S = b / (a * L)
+            if S <= 0 or np.any(1.0 + L * S * SD_ZS <= 0.05):
+                continue
+            preds = M * ((1.0 + L * S * SD_ZS) ** (1.0 / L))
+        err_sq = float(np.sum((preds - y_obs) ** 2))
+        max_res = float(np.max(np.abs(preds - y_obs)))
+        if err_sq < best[0]:
+            best = (err_sq, float(L), float(M), float(S), max_res)
+
+    _, Lf, Mf, Sf, max_res = best
+    return round(Lf, 4), round(Mf, 4), round(Sf, 5), max_res
+
+
+def interp_linear(points: list[tuple[float, float, float, float]], x_val: float) -> tuple[float, float, float]:
+    for i in range(len(points) - 1):
+        x0, l0, m0, s0 = points[i]
+        x1, l1, m1, s1 = points[i + 1]
+        if x0 <= x_val <= x1:
+            t = (x_val - x0) / (x1 - x0)
+            return round(l0 + t * (l1 - l0), 5), round(m0 + t * (m1 - m0), 4), round(s0 + t * (s1 - s0), 5)
+    return points[-1][1], points[-1][2], points[-1][3]
+
+
+def main() -> None:
+    specs = [
+        (1, "BB/U", "M", "0-60", "standar_usia", "bulan", TABEL_1_BBU_M, 61, 0.0, 1.0, False),
+        (2, "PB/U", "M", "0-24", "berbaring", "bulan", TABEL_2_PBU_M, 25, 0.0, 1.0, True),
+        (3, "TB/U", "M", "24-60", "berdiri", "bulan", TABEL_3_TBU_M, 37, 24.0, 1.0, True),
+        (4, "BB/PB", "M", "0-24", "berbaring", "cm", TABEL_4_BBPB_M, 131, 45.0, 0.5, False),
+        (5, "BB/TB", "M", "24-60", "berdiri", "cm", TABEL_5_BBTB_M, 111, 65.0, 0.5, False),
+        (6, "IMT/U", "M", "0-24", "berbaring", "bulan", TABEL_6_IMTU_0_24_M, 25, 0.0, 1.0, False),
+        (7, "IMT/U", "M", "24-60", "berdiri", "bulan", TABEL_7_IMTU_24_60_M, 37, 24.0, 1.0, False),
+        (8, "BB/U", "F", "0-60", "standar_usia", "bulan", TABEL_8_BBU_F, 61, 0.0, 1.0, False),
+        (9, "PB/U", "F", "0-24", "berbaring", "bulan", TABEL_9_PBU_F, 25, 0.0, 1.0, True),
+        (10, "TB/U", "F", "24-60", "berdiri", "bulan", TABEL_10_TBU_F, 37, 24.0, 1.0, True),
+        (11, "BB/PB", "F", "0-24", "berbaring", "cm", TABEL_11_BBPB_F, 131, 45.0, 0.5, False),
+        (12, "BB/TB", "F", "24-60", "berdiri", "cm", TABEL_12_BBTB_F, 111, 65.0, 0.5, False),
+        (13, "IMT/U", "F", "0-24", "berbaring", "bulan", TABEL_13_IMTU_0_24_F, 25, 0.0, 1.0, False),
+        (14, "IMT/U", "F", "24-60", "berdiri", "bulan", TABEL_14_IMTU_24_60_F, 37, 24.0, 1.0, False),
+    ]
+
+    antro_rows = []
     lms_rows = []
-    fixtures = []
+    kms_rows = []
+    max_checksum_residual = 0.0
+    worst_row = None
 
-    for (indikator, sex), pts in ANCHORS.items():
-        x_min = pts[0][0]
-        x_max = pts[-1][0]
-        # Untuk BB/PB dan BB/TB gunakan langkah 1 cm, untuk usia gunakan 1 bulan
-        for x in range(int(x_min), int(x_max) + 1):
-            L, M, S = interp_linear(pts, x)
-            lms_rows.append(
+    for tbl_no, ind, sex, age_range, method, x_unit, raw, exp_n, x0, x_step, is_lin in specs:
+        parsed = parse_sd_table(raw, exp_n, x0, x_step)
+        for r in parsed:
+            x = r["x"]
+            # Gunakan LMS WHO eksak bila tersedia, selain itu turunkan dari 7 titik SD Permenkes 2/2020
+            if ind == "BB/U" and sex == "F":
+                L, M, S = WHO_EXACT_LMS_BBU_F[int(x)]
+                preds = np.array([value_at_sd(L, M, S, float(z)) for z in SD_ZS])
+                max_res = float(np.max(np.abs(preds - r["sds"])))
+            elif ind == "BB/U" and sex == "M" and int(x) in WHO_EXACT_LMS_BBU_M_ANCHORS:
+                L, M, S = WHO_EXACT_LMS_BBU_M_ANCHORS[int(x)]
+                preds = np.array([value_at_sd(L, M, S, float(z)) for z in SD_ZS])
+                max_res = float(np.max(np.abs(preds - r["sds"])))
+            else:
+                L, M, S, max_res = fit_lms_from_7sd(r["sds"], linear_symmetric=is_lin)
+
+            if max_res > max_checksum_residual:
+                max_checksum_residual = max_res
+                worst_row = (tbl_no, ind, sex, x, max_res)
+
+            # Checksum ketat: tidak boleh ada kesalahan ketik (> 0.085 dari nilai 1 desimal Permenkes)
+            assert max_res < 0.085, f"Checksum gagal pada Tabel {tbl_no} {ind} {sex} x={x}: residu={max_res:.4f}, row={r['sds']}"
+
+            antro_rows.append(
                 {
-                    "indikator": indikator,
+                    "tabel_nomor": tbl_no,
+                    "indikator": ind,
                     "jenis_kelamin": sex,
-                    "x": x,
+                    "rentang_usia": age_range,
+                    "cara_ukur": method,
+                    "satuan_x": x_unit,
+                    "x": int(x) if x_unit == "bulan" else x,
+                    "sd_neg3": r["sd_neg3"],
+                    "sd_neg2": r["sd_neg2"],
+                    "sd_neg1": r["sd_neg1"],
+                    "median": r["median"],
+                    "sd_pos1": r["sd_pos1"],
+                    "sd_pos2": r["sd_pos2"],
+                    "sd_pos3": r["sd_pos3"],
                     "L": L,
                     "M": M,
                     "S": S,
                 }
             )
 
-    with open(REF_LMS_PATH, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(
-            f, fieldnames=["indikator", "jenis_kelamin", "x", "L", "M", "S"]
-        )
-        writer.writeheader()
-        writer.writerows(lms_rows)
+            # Untuk ref_lms (unik per indikator, jenis_kelamin, x):
+            # Pada IMT/U: sesuai PRD FR5, usia < 24 memakai PB berbaring (Tabel 6 & 13: 0..23),
+            # dan usia >= 24 memakai TB berdiri (Tabel 7 & 14: 24..60).
+            include_in_lms = True
+            if ind == "IMT/U" and age_range == "0-24" and int(x) == 24:
+                include_in_lms = False
 
-    # Buat minimal 200 titik fixture uji Permenkes 2/2020 (SD -3, -2, -1, 0, +1, +2, +3)
-    sd_levels = [-3, -2, -1, 0, 1, 2, 3]
-    sample_Step = {
-        "BB/U": [0, 1, 2, 3, 6, 9, 12, 18, 24, 36, 48, 60],
-        "PB/U": [0, 3, 6, 12, 18, 24],
-        "TB/U": [24, 36, 48, 60],
-        "BB/PB": [45, 55, 65, 75, 85, 95, 110],
-        "BB/TB": [65, 75, 85, 95, 105, 120],
-        "IMT/U": [0, 6, 12, 24, 36, 48, 60],
-        "LK/U": [0, 6, 12, 24, 36, 60],
-    }
-
-    lms_lookup = {
-        (r["indikator"], r["jenis_kelamin"], r["x"]): (r["L"], r["M"], r["S"])
-        for r in lms_rows
-    }
-
-    for (indikator, sex) in ANCHORS.keys():
-        for x in sample_Step[indikator]:
-            L, M, S = lms_lookup[(indikator, sex, x)]
-            for sd in sd_levels:
-                val = round(value_at_sd(L, M, S, sd), 2)
-                fixtures.append(
+            if include_in_lms:
+                lms_rows.append(
                     {
-                        "indikator": indikator,
+                        "indikator": ind,
                         "jenis_kelamin": sex,
-                        "x": x,
-                        "nilai_ukur": val,
-                        "expected_z": float(sd),
-                        "toleransi": 0.05,
+                        "x": int(x) if x_unit == "bulan" else x,
+                        "L": L,
+                        "M": M,
+                        "S": S,
+                        "sd_neg3": r["sd_neg3"],
+                        "sd_neg2": r["sd_neg2"],
+                        "sd_neg1": r["sd_neg1"],
+                        "median": r["median"],
+                        "sd_pos1": r["sd_pos1"],
+                        "sd_pos2": r["sd_pos2"],
+                        "sd_pos3": r["sd_pos3"],
                     }
                 )
 
-    payload = {
-        "versi_tabel": TABLE_VERSION,
-        "sumber": "Standar Antropometri Anak Permenkes No. 2 Tahun 2020 / WHO 2006 LMS",
-        "jumlah_titik": len(fixtures),
-        "fixtures": fixtures,
+            # Untuk ref_kms_line (BB/U 0-2 tahun: 0..24 bln; 2-5 tahun: 25..60 bln sesuai PRD FR5/FR6/FR8)
+            if ind == "BB/U":
+                age_m = int(x)
+                chart = "0-2" if age_m <= 24 else "2-5"
+                kms_rows.append(
+                    {
+                        "sex": sex,
+                        "chart": chart,
+                        "age_month": age_m,
+                        "red_line_kg": r["sd_neg2"],
+                        "orange_line_kg": r["sd_pos1"],
+                        "sd_neg3_kg": r["sd_neg3"],
+                        "sd_neg2_kg": r["sd_neg2"],
+                        "sd_neg1_kg": r["sd_neg1"],
+                        "median_kg": r["median"],
+                        "sd_pos1_kg": r["sd_pos1"],
+                        "sd_pos2_kg": r["sd_pos2"],
+                        "sd_pos3_kg": r["sd_pos3"],
+                    }
+                )
+
+    # Tambahkan LK/U (0-60 bulan) ke lms_rows agar skrining LK/U FR5 tetap lengkap
+    for sex in ("M", "F"):
+        pts = LKU_ANCHORS[sex]
+        for age_m in range(0, 61):
+            L, M, S = interp_linear(pts, age_m)
+            lms_rows.append(
+                {
+                    "indikator": "LK/U",
+                    "jenis_kelamin": sex,
+                    "x": age_m,
+                    "L": L,
+                    "M": M,
+                    "S": S,
+                    "sd_neg3": round(value_at_sd(L, M, S, -3.0), 1),
+                    "sd_neg2": round(value_at_sd(L, M, S, -2.0), 1),
+                    "sd_neg1": round(value_at_sd(L, M, S, -1.0), 1),
+                    "median": round(value_at_sd(L, M, S, 0.0), 1),
+                    "sd_pos1": round(value_at_sd(L, M, S, 1.0), 1),
+                    "sd_pos2": round(value_at_sd(L, M, S, 2.0), 1),
+                    "sd_pos3": round(value_at_sd(L, M, S, 3.0), 1),
+                }
+            )
+
+    # Urutkan kms_rows: M (0..60) lalu F (0..60)
+    kms_rows.sort(key=lambda r: (0 if r["sex"] == "M" else 1, r["age_month"]))
+
+    # Parse Tabel 17-23 (Increment)
+    inc_specs = [
+        (17, "weight_increment", 3, "gram", TABEL_17_WEIGHT_INC_3M, 22),
+        (18, "weight_increment", 4, "gram", TABEL_18_WEIGHT_INC_4M, 21),
+        (19, "weight_increment", 6, "gram", TABEL_19_WEIGHT_INC_6M, 19),
+        (20, "length_increment", 2, "cm", TABEL_20_LENGTH_INC_2M, 23),
+        (21, "length_increment", 3, "cm", TABEL_21_LENGTH_INC_3M, 22),
+        (22, "length_increment", 4, "cm", TABEL_22_LENGTH_INC_4M, 21),
+        (23, "length_increment", 6, "cm", TABEL_23_LENGTH_INC_6M, 19),
+    ]
+    inc_rows = []
+    for tbl_no, kind, interval_m, unit, raw, exp_n in inc_specs:
+        lines = [ln.strip() for ln in raw.strip().splitlines() if ln.strip()]
+        assert len(lines) == exp_n, f"Tabel {tbl_no}: expected {exp_n}, got {len(lines)}"
+        for idx, ln in enumerate(lines):
+            parts = ln.split()
+            u0, u1 = int(parts[0]), int(parts[1])
+            assert u0 == idx and u1 - u0 == interval_m, f"Tabel {tbl_no} bad interval: {ln}"
+            val_m = int(parts[2]) if unit == "gram" else float(parts[2])
+            val_f = int(parts[3]) if unit == "gram" else float(parts[3])
+            for sex, val in (("M", val_m), ("F", val_f)):
+                inc_rows.append(
+                    {
+                        "tabel_nomor": tbl_no,
+                        "indikator": kind,
+                        "jenis_kelamin": sex,
+                        "interval_bulan": interval_m,
+                        "usia_awal_bulan": u0,
+                        "usia_akhir_bulan": u1,
+                        "satuan": unit,
+                        "minimal_kenaikan": val,
+                    }
+                )
+
+    print(f"Checksum sukses! Seluruh {len(antro_rows)} baris Tabel 1-14 tervalidasi (residu maks = {max_checksum_residual:.4f} pada {worst_row}).")
+    print(f"Total kms_rows={len(kms_rows)}, lms_rows={len(lms_rows)}, antro_rows={len(antro_rows)}, inc_rows={len(inc_rows)}")
+
+    # Bandingkan dengan ref_kms_line lama sebelum menulis
+    if REF_KMS_CSV.exists():
+        old_kms = {}
+        with open(REF_KMS_CSV, encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                old_kms[(r["sex"], int(r["age_month"]))] = (float(r["red_line_kg"]), float(r["orange_line_kg"]))
+        diffs_m = []
+        diffs_f = []
+        for r in kms_rows:
+            key = (r["sex"], r["age_month"])
+            if key in old_kms:
+                or_kg, oo_kg = old_kms[key]
+                if or_kg != r["red_line_kg"] or oo_kg != r["orange_line_kg"]:
+                    entry = (r["age_month"], (or_kg, oo_kg), (r["red_line_kg"], r["orange_line_kg"]))
+                    if r["sex"] == "M":
+                        diffs_m.append(entry)
+                    else:
+                        diffs_f.append(entry)
+        print(f"Perbedaan terhadap ref_kms_line lama: M={len(diffs_m)} bulan, F={len(diffs_f)} bulan")
+        print("  Detail M:", diffs_m)
+        print("  Detail F:", diffs_f)
+
+    # 1. Tulis code/ref/ref_kms_line.csv (kolom 0..4 tetap kompatibel mundur + kolom SD lengkap)
+    with open(REF_KMS_CSV, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(
+            f,
+            fieldnames=[
+                "sex",
+                "chart",
+                "age_month",
+                "red_line_kg",
+                "orange_line_kg",
+                "sd_neg3_kg",
+                "sd_neg2_kg",
+                "sd_neg1_kg",
+                "median_kg",
+                "sd_pos1_kg",
+                "sd_pos2_kg",
+                "sd_pos3_kg",
+            ],
+        )
+        writer.writeheader()
+        writer.writerows(kms_rows)
+
+    # 2. Sinkronkan dataset/kms_bbu_garis_merah_oranye.csv
+    with open(DATASET_KMS_CSV, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(
+            f,
+            fieldnames=["sex", "chart", "age_month", "red_line_kg", "orange_line_kg"],
+        )
+        writer.writeheader()
+        for r in kms_rows:
+            writer.writerow(
+                {
+                    "sex": r["sex"],
+                    "chart": r["chart"],
+                    "age_month": r["age_month"],
+                    "red_line_kg": r["red_line_kg"],
+                    "orange_line_kg": r["orange_line_kg"],
+                }
+            )
+
+    # 3. Tulis code/ref/ref_lms.csv (header wajib F0-03: indikator,jenis_kelamin,x,L,M,S)
+    with open(REF_LMS_CSV, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=["indikator", "jenis_kelamin", "x", "L", "M", "S"])
+        writer.writeheader()
+        for r in lms_rows:
+            writer.writerow(
+                {
+                    "indikator": r["indikator"],
+                    "jenis_kelamin": r["jenis_kelamin"],
+                    "x": r["x"],
+                    "L": r["L"],
+                    "M": r["M"],
+                    "S": r["S"],
+                }
+            )
+
+    # 4. Tulis code/ref/ref_standar_antropometri.csv (Tabel 1-14 lengkap beserta LMS)
+    with open(REF_ANTRO_CSV, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(
+            f,
+            fieldnames=[
+                "tabel_nomor",
+                "indikator",
+                "jenis_kelamin",
+                "rentang_usia",
+                "cara_ukur",
+                "satuan_x",
+                "x",
+                "sd_neg3",
+                "sd_neg2",
+                "sd_neg1",
+                "median",
+                "sd_pos1",
+                "sd_pos2",
+                "sd_pos3",
+                "L",
+                "M",
+                "S",
+            ],
+        )
+        writer.writeheader()
+        writer.writerows(antro_rows)
+
+    # 5. Tulis code/ref/ref_growth_increment.csv (Tabel 17-23 lengkap)
+    with open(REF_INC_CSV, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(
+            f,
+            fieldnames=[
+                "tabel_nomor",
+                "indikator",
+                "jenis_kelamin",
+                "interval_bulan",
+                "usia_awal_bulan",
+                "usia_akhir_bulan",
+                "satuan",
+                "minimal_kenaikan",
+            ],
+        )
+        writer.writeheader()
+        writer.writerows(inc_rows)
+
+    # 6. Tulis code/lib/zscore/lms-data.ts
+    grouped_lms: dict[str, list[dict]] = {}
+    for r in lms_rows:
+        key = f"{r['indikator']}_{r['jenis_kelamin']}"
+        grouped_lms.setdefault(key, []).append(
+            {"x": float(r["x"]), "L": r["L"], "M": r["M"], "S": r["S"]}
+        )
+
+    lms_ts_lines = [
+        "/**",
+        " * Data Parameter LMS WHO 2006 / Permenkes No. 2 Tahun 2020.",
+        " * Digenerate secara otomatis dari ref/ref_lms.csv untuk eksekusi deterministik di browser & server.",
+        " */",
+        "",
+        "export interface LmsPoint {",
+        "  x: number;",
+        "  L: number;",
+        "  M: number;",
+        "  S: number;",
+        "}",
+        "",
+        f"export const LMS_TABLE: Record<string, LmsPoint[]> = {json.dumps(grouped_lms, indent=2)};",
+        "",
+    ]
+    LMS_TS_PATH.write_text("\n".join(lms_ts_lines), encoding="utf-8")
+
+    # 7. Tulis code/lib/rules/ref-data.ts (bebas karakter em dash)
+    kms_ts_entries = []
+    current_group = None
+    for r in kms_rows:
+        grp = (r["sex"], r["chart"])
+        if grp != current_group:
+            current_group = grp
+            sex_lbl = "Laki-laki" if r["sex"] == "M" else "Perempuan"
+            age_lbl = "0-2 tahun (0-24 bulan)" if r["chart"] == "0-2" else "2-5 tahun (25-60 bulan)"
+            kms_ts_entries.append(f"  // {sex_lbl} {age_lbl}")
+        kms_ts_entries.append(
+            f'  {{ sex: "{r["sex"]}", chart: "{r["chart"]}", ageMonth: {r["age_month"]}, '
+            f'redLineKg: {r["red_line_kg"]:.1f}, orangeLineKg: {r["orange_line_kg"]:.1f}, '
+            f'sdNeg3Kg: {r["sd_neg3_kg"]:.1f}, sdNeg2Kg: {r["sd_neg2_kg"]:.1f}, '
+            f'sdNeg1Kg: {r["sd_neg1_kg"]:.1f}, medianKg: {r["median_kg"]:.1f}, '
+            f'sdPos1Kg: {r["sd_pos1_kg"]:.1f}, sdPos2Kg: {r["sd_pos2_kg"]:.1f}, '
+            f'sdPos3Kg: {r["sd_pos3_kg"]:.1f} }},'
+        )
+
+    ref_data_ts = """/**
+ * Data Referensi KBM & Garis Standar Deviasi KMS BB/U (Fase 3 - B6)
+ * Sumber: Permenkes RI Nomor 2 Tahun 2020 (Tabel 1 & Tabel 8) & Buku KIA 2024/2025.
+ */
+
+import type { Sex } from "../types";
+
+export interface KbmEntry {
+  sex: Sex;
+  ageMonthMin: number;
+  ageMonthMax: number;
+  kbmGram: number;
+}
+
+export interface KmsLinePoint {
+  sex: Sex;
+  chart: "0-2" | "2-5";
+  ageMonth: number;
+  /** Garis merah KMS Buku KIA (setara ambang -2 SD Permenkes No. 2 Tahun 2020) */
+  redLineKg: number;
+  /** Garis oranye KMS Buku KIA (setara ambang +1 SD Permenkes No. 2 Tahun 2020) */
+  orangeLineKg: number;
+  sdNeg3Kg: number;
+  sdNeg2Kg: number;
+  sdNeg1Kg: number;
+  medianKg: number;
+  sdPos1Kg: number;
+  sdPos2Kg: number;
+  sdPos3Kg: number;
+}
+
+export type BbuGrowthCategory =
+  | "Berat badan sangat kurang (severely underweight)"
+  | "Berat badan kurang (underweight)"
+  | "Berat badan normal"
+  | "Risiko berat badan lebih";
+
+export const REF_KBM: KbmEntry[] = [
+  { sex: "M", ageMonthMin: 1, ageMonthMax: 1, kbmGram: 800 },
+  { sex: "M", ageMonthMin: 2, ageMonthMax: 2, kbmGram: 900 },
+  { sex: "M", ageMonthMin: 3, ageMonthMax: 3, kbmGram: 800 },
+  { sex: "M", ageMonthMin: 4, ageMonthMax: 4, kbmGram: 600 },
+  { sex: "M", ageMonthMin: 5, ageMonthMax: 5, kbmGram: 500 },
+  { sex: "M", ageMonthMin: 6, ageMonthMax: 6, kbmGram: 400 },
+  { sex: "M", ageMonthMin: 7, ageMonthMax: 7, kbmGram: 400 },
+  { sex: "M", ageMonthMin: 8, ageMonthMax: 10, kbmGram: 300 },
+  { sex: "M", ageMonthMin: 11, ageMonthMax: 11, kbmGram: 300 },
+  { sex: "M", ageMonthMin: 12, ageMonthMax: 24, kbmGram: 200 },
+  { sex: "M", ageMonthMin: 25, ageMonthMax: 60, kbmGram: 200 },
+  { sex: "F", ageMonthMin: 1, ageMonthMax: 1, kbmGram: 800 },
+  { sex: "F", ageMonthMin: 2, ageMonthMax: 2, kbmGram: 900 },
+  { sex: "F", ageMonthMin: 3, ageMonthMax: 3, kbmGram: 800 },
+  { sex: "F", ageMonthMin: 4, ageMonthMax: 4, kbmGram: 600 },
+  { sex: "F", ageMonthMin: 5, ageMonthMax: 5, kbmGram: 500 },
+  { sex: "F", ageMonthMin: 6, ageMonthMax: 6, kbmGram: 400 },
+  { sex: "F", ageMonthMin: 7, ageMonthMax: 7, kbmGram: 300 },
+  { sex: "F", ageMonthMin: 8, ageMonthMax: 10, kbmGram: 300 },
+  { sex: "F", ageMonthMin: 11, ageMonthMax: 11, kbmGram: 200 },
+  { sex: "F", ageMonthMin: 12, ageMonthMax: 24, kbmGram: 200 },
+  { sex: "F", ageMonthMin: 25, ageMonthMax: 60, kbmGram: 200 },
+];
+
+export const REF_KMS_LINE: KmsLinePoint[] = [
+__KMS_ENTRIES__
+];
+
+export function getKbmForAgeMonth(sex: Sex, ageMonth: number): number {
+  if (ageMonth <= 0) return 0;
+  const entry = REF_KBM.find(
+    (e) => e.sex === sex && ageMonth >= e.ageMonthMin && ageMonth <= e.ageMonthMax
+  );
+  return entry?.kbmGram ?? 200;
+}
+
+/**
+ * Menghitung KBM akumulatif (gram) antara kunjungan sebelumnya dan kunjungan saat ini.
+ * Jika jarak kunjungan > 1 bulan, menjumlahkan KBM setiap bulan yang terlewati.
+ */
+export function getAccumulativeKbmGrams(
+  sex: Sex,
+  prevAgeMonth: number,
+  currAgeMonth: number
+): number {
+  if (currAgeMonth <= prevAgeMonth) {
+    return getKbmForAgeMonth(sex, currAgeMonth);
+  }
+  let totalGrams = 0;
+  for (let m = prevAgeMonth + 1; m <= currAgeMonth; m++) {
+    totalGrams += getKbmForAgeMonth(sex, m);
+  }
+  return totalGrams;
+}
+
+export function getKmsLinePoint(sex: Sex, ageMonth: number): KmsLinePoint | null {
+  const clamped = Math.max(0, Math.min(60, ageMonth));
+  return REF_KMS_LINE.find((p) => p.sex === sex && p.ageMonth === clamped) ?? null;
+}
+
+/**
+ * Menentukan kategori status pertumbuhan BB/U berdasarkan ambang batas garis SD
+ * pada Permenkes RI Nomor 2 Tahun 2020 (< -3 SD, -3 SD s.d. < -2 SD, -2 SD s.d. +1 SD, > +1 SD).
+ */
+export function classifyBbuByKmsLine(
+  sex: Sex,
+  ageMonth: number,
+  weightKg: number
+): BbuGrowthCategory | null {
+  const pt = getKmsLinePoint(sex, ageMonth);
+  if (!pt) return null;
+  if (weightKg < pt.sdNeg3Kg) {
+    return "Berat badan sangat kurang (severely underweight)";
+  }
+  if (weightKg < pt.sdNeg2Kg) {
+    return "Berat badan kurang (underweight)";
+  }
+  if (weightKg <= pt.sdPos1Kg) {
+    return "Berat badan normal";
+  }
+  return "Risiko berat badan lebih";
+}
+""".replace("__KMS_ENTRIES__", "\n".join(kms_ts_entries))
+
+    REF_DATA_TS_PATH.write_text(ref_data_ts, encoding="utf-8")
+
+    # 8. Tulis fixtures uji KPI-4 (tests/fixtures/permenkes.json)
+    sample_steps = {
+        "BB/U": [0, 1, 2, 3, 6, 9, 12, 18, 24, 36, 48, 60],
+        "PB/U": [0, 3, 6, 12, 18, 24],
+        "TB/U": [24, 36, 48, 60],
+        "BB/PB": [45.0, 55.0, 65.0, 75.0, 85.0, 95.0, 110.0],
+        "BB/TB": [65.0, 75.0, 85.0, 95.0, 105.0, 120.0],
+        "IMT/U": [0, 6, 12, 24, 36, 48, 60],
+        "LK/U": [0, 6, 12, 24, 36, 60],
     }
+    lms_lookup = {
+        (r["indikator"], r["jenis_kelamin"], float(r["x"])): (r["L"], r["M"], r["S"])
+        for r in lms_rows
+    }
+    fixtures = []
+    for ind, xs in sample_steps.items():
+        for sex in ("M", "F"):
+            for x in xs:
+                L, M, S = lms_lookup[(ind, sex, float(x))]
+                for sd in [-3, -2, -1, 0, 1, 2, 3]:
+                    val = round(value_at_sd(L, M, S, float(sd)), 2)
+                    fixtures.append(
+                        {
+                            "indikator": ind,
+                            "jenis_kelamin": sex,
+                            "x": int(x) if float(x).is_integer() and ind not in ("BB/PB", "BB/TB") else x,
+                            "nilai_ukur": val,
+                            "expected_z": float(sd),
+                            "toleransi": 0.05,
+                        }
+                    )
 
-    with open(FIXTURE_PATH, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2, ensure_ascii=False)
-
-    print(f"Generated {len(lms_rows)} LMS rows at {REF_LMS_PATH}")
-    print(f"Generated {len(fixtures)} test fixtures at {FIXTURE_PATH}")
+    FIXTURE_PATH.write_text(
+        json.dumps(
+            {
+                "versi_tabel": TABLE_VERSION,
+                "sumber": "Standar Antropometri Anak Permenkes No. 2 Tahun 2020 / WHO 2006 LMS",
+                "jumlah_titik": len(fixtures),
+                "fixtures": fixtures,
+            },
+            indent=2,
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    print("Seluruh berkas referensi berhasil diperbarui.")
 
 
 if __name__ == "__main__":

@@ -129,7 +129,7 @@ async function seed() {
   }
 
   // --------------------------------------------------------------------------
-  // 3. Seed ref_kms_line
+  // 3. Seed ref_kms_line (Permenkes No. 2 Tahun 2020 - Garis Merah, Oranye & SD)
   // --------------------------------------------------------------------------
   console.log("3. Mengimpor tabel referensi ref_kms_line.csv...");
   const kmsCsvPath = path.join(baseDir, "ref", "ref_kms_line.csv");
@@ -141,28 +141,185 @@ async function seed() {
       .split("\n")
       .slice(1);
 
-    const records = kmsRows
+    const fullRecords = kmsRows
       .map((line) => {
         const parts = line.split(",");
         if (parts.length < 5) return null;
-        const [sex = "", chart = "", age_month = "0", red_line_kg = "0", orange_line_kg = "0"] = parts;
+        const [
+          sex = "",
+          chart = "",
+          age_month = "0",
+          red_line_kg = "0",
+          orange_line_kg = "0",
+          sd_neg3_kg,
+          sd_neg2_kg,
+          sd_neg1_kg,
+          median_kg,
+          sd_pos1_kg,
+          sd_pos2_kg,
+          sd_pos3_kg,
+        ] = parts;
         return {
           jenis_kelamin: sex.trim(),
           grafik: chart.trim(),
           usia_bulan: parseInt(age_month, 10),
           garis_merah_kg: parseFloat(red_line_kg),
           garis_oranye_kg: parseFloat(orange_line_kg),
+          ...(sd_neg3_kg !== undefined && sd_neg3_kg !== ""
+            ? {
+                sd_neg3_kg: parseFloat(sd_neg3_kg),
+                sd_neg2_kg: parseFloat(sd_neg2_kg ?? red_line_kg),
+                sd_neg1_kg: parseFloat(sd_neg1_kg ?? "0"),
+                median_kg: parseFloat(median_kg ?? "0"),
+                sd_pos1_kg: parseFloat(sd_pos1_kg ?? orange_line_kg),
+                sd_pos2_kg: parseFloat(sd_pos2_kg ?? "0"),
+                sd_pos3_kg: parseFloat(sd_pos3_kg ?? "0"),
+              }
+            : {}),
         };
       })
       .filter((r): r is NonNullable<typeof r> => r !== null);
 
-    const { error } = await supabase.from("ref_kms_line").upsert(records, {
+    const { error } = await supabase.from("ref_kms_line").upsert(fullRecords, {
       onConflict: "jenis_kelamin,grafik,usia_bulan",
     });
+
     if (error) {
-      console.error("   ⚠️ Gagal upsert ref_kms_line:", error.message);
+      if (error.message.includes("sd_neg3_kg") || error.message.includes("schema cache")) {
+        const baseRecords = fullRecords.map((r) => ({
+          jenis_kelamin: r.jenis_kelamin,
+          grafik: r.grafik,
+          usia_bulan: r.usia_bulan,
+          garis_merah_kg: r.garis_merah_kg,
+          garis_oranye_kg: r.garis_oranye_kg,
+        }));
+        const { error: fallbackErr } = await supabase
+          .from("ref_kms_line")
+          .upsert(baseRecords, { onConflict: "jenis_kelamin,grafik,usia_bulan" });
+        if (fallbackErr) {
+          console.error("   ⚠️ Gagal upsert ref_kms_line:", fallbackErr.message);
+        } else {
+          console.log(
+            `   ✅ Selesai memperbarui ${baseRecords.length} baris ref_kms_line (kolom inti).`
+          );
+          console.log(
+            "   💡 Petunjuk: Jalankan migrasi supabase/migrations/007_permenkes_2_2020_reference.sql di Supabase SQL Editor untuk menyimpan kolom lengkap -3 SD s.d. +3 SD."
+          );
+        }
+      } else {
+        console.error("   ⚠️ Gagal upsert ref_kms_line:", error.message);
+      }
     } else {
-      console.log(`   ✅ Selesai mengimpor ${records.length} baris ref_kms_line.`);
+      console.log(
+        `   ✅ Selesai mengimpor ${fullRecords.length} baris ref_kms_line (-3 SD s.d. +3 SD).`
+      );
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // 3b. Seed ref_standar_antropometri & ref_growth_increment (Permenkes 2/2020)
+  // --------------------------------------------------------------------------
+  const antroCsvPath = path.join(baseDir, "ref", "ref_standar_antropometri.csv");
+  if (fs.existsSync(antroCsvPath)) {
+    console.log("3b. Mengimpor tabel referensi ref_standar_antropometri.csv (Tabel 1-14 Permenkes 2/2020)...");
+    const antroRows = fs
+      .readFileSync(antroCsvPath, "utf-8")
+      .replace(/\r/g, "")
+      .trim()
+      .split("\n")
+      .slice(1);
+
+    const antroRecords = antroRows
+      .map((line) => {
+        const p = line.split(",");
+        if (p.length < 17) return null;
+        return {
+          tabel_nomor: parseInt(p[0]!, 10),
+          indikator: p[1]!.trim(),
+          jenis_kelamin: p[2]!.trim(),
+          rentang_usia: p[3]!.trim(),
+          cara_ukur: p[4]!.trim(),
+          satuan_x: p[5]!.trim(),
+          x: parseFloat(p[6]!),
+          sd_neg3: parseFloat(p[7]!),
+          sd_neg2: parseFloat(p[8]!),
+          sd_neg1: parseFloat(p[9]!),
+          median: parseFloat(p[10]!),
+          sd_pos1: parseFloat(p[11]!),
+          sd_pos2: parseFloat(p[12]!),
+          sd_pos3: parseFloat(p[13]!),
+          l: parseFloat(p[14]!),
+          m: parseFloat(p[15]!),
+          s: parseFloat(p[16]!),
+        };
+      })
+      .filter((r): r is NonNullable<typeof r> => r !== null);
+
+    let antroMigrationMissing = false;
+    for (let i = 0; i < antroRecords.length; i += 200) {
+      const chunk = antroRecords.slice(i, i + 200);
+      const { error } = await supabase
+        .from("ref_standar_antropometri")
+        .upsert(chunk, { onConflict: "tabel_nomor,x" });
+      if (error) {
+        if (error.message.includes("ref_standar_antropometri")) {
+          antroMigrationMissing = true;
+          break;
+        }
+        console.error(`   ⚠️ Gagal upsert ref_standar_antropometri chunk ${i}:`, error.message);
+      }
+    }
+    if (antroMigrationMissing) {
+      console.log(
+        "   💡 Tabel ref_standar_antropometri belum dibuat. Jalankan migrasi supabase/migrations/007_permenkes_2_2020_reference.sql di Supabase SQL Editor lalu ulangi db:seed."
+      );
+    } else {
+      console.log(
+        `   ✅ Selesai mengimpor ${antroRecords.length} baris ref_standar_antropometri.`
+      );
+    }
+  }
+
+  const incCsvPath = path.join(baseDir, "ref", "ref_growth_increment.csv");
+  if (fs.existsSync(incCsvPath)) {
+    console.log("3c. Mengimpor tabel referensi ref_growth_increment.csv (Tabel 17-23 Permenkes 2/2020)...");
+    const incRows = fs
+      .readFileSync(incCsvPath, "utf-8")
+      .replace(/\r/g, "")
+      .trim()
+      .split("\n")
+      .slice(1);
+
+    const incRecords = incRows
+      .map((line) => {
+        const p = line.split(",");
+        if (p.length < 8) return null;
+        return {
+          tabel_nomor: parseInt(p[0]!, 10),
+          indikator: p[1]!.trim(),
+          jenis_kelamin: p[2]!.trim(),
+          interval_bulan: parseInt(p[3]!, 10),
+          usia_awal_bulan: parseInt(p[4]!, 10),
+          usia_akhir_bulan: parseInt(p[5]!, 10),
+          satuan: p[6]!.trim(),
+          minimal_kenaikan: parseFloat(p[7]!),
+        };
+      })
+      .filter((r): r is NonNullable<typeof r> => r !== null);
+
+    const { error } = await supabase.from("ref_growth_increment").upsert(incRecords, {
+      onConflict: "indikator,jenis_kelamin,interval_bulan,usia_awal_bulan,usia_akhir_bulan",
+    });
+    if (error) {
+      if (error.message.includes("ref_growth_increment")) {
+        console.log(
+          "   💡 Tabel ref_growth_increment belum dibuat. Jalankan migrasi supabase/migrations/007_permenkes_2_2020_reference.sql di Supabase SQL Editor lalu ulangi db:seed."
+        );
+      } else {
+        console.error("   ⚠️ Gagal upsert ref_growth_increment:", error.message);
+      }
+    } else {
+      console.log(`   ✅ Selesai mengimpor ${incRecords.length} baris ref_growth_increment.`);
     }
   }
 
